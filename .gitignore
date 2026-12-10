@@ -1,0 +1,40 @@
+# Binaries and build artifacts
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go
+vendor/
+*.test
+.idea/
+.vscode/
+
+# Environment and secrets
+.env
+.env.local
+.env.*.local
+secrets/
+*.key
+*.pem
+
+# macOS
+.DS_Store
+
+# Obsidian Vault cache
+_Vault/.obsidian/workspace.json
+_Vault/.obsidian/workspace-mobile.json
+_Vault/.obsidian/cache
+
+# Test coverage
+coverage.out
+coverage.html
+
+# Docker
+.dockerignore
+
+# IDE
+*.swp
+*.swo
