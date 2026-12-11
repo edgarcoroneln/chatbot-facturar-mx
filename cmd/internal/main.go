@@ -55,6 +55,12 @@ func main() {
 
 	pwSvc := playwright.NewService(true, getEnv("CHROME_PATH", "/usr/bin/chromium-browser"))
 
+	// Iniciar Playwright/Chromium antes de usar el navegador
+	if err := pwSvc.Iniciar(); err != nil {
+		log.Fatalf("No se pudo iniciar Playwright: %v", err)
+	}
+	defer pwSvc.Cerrar()
+
 	llmSvc := llm.NewService(
 		getEnv("LLM_PRIMARIO_URL", "http://localhost:11434"),
 		getEnv("LLM_PRIMARIO_MODEL", "llama3.2:3b"),
@@ -63,6 +69,14 @@ func main() {
 		getEnv("LLM_FRONTERA_API_KEY", ""),
 		getEnvBool("LLM_FRONTERA_SOLO_SI_ESTRICTAMENTE_NECESARIO", true),
 	)
+
+	// Verificar conexión a Ollama (opcional, no bloquea si no está disponible)
+	if err := llmSvc.VerificarConexion(); err != nil {
+		log.Printf("Advertencia: Ollama no disponible: %v", err)
+		log.Println("El sistema funcionará con extracción manual de datos")
+	} else {
+		log.Println("Ollama conectado correctamente")
+	}
 
 	// 4. Inicializar servicios del dominio (casos de uso) con sus dependencias
 	facturacionSvc := services.NewFacturacionService(
