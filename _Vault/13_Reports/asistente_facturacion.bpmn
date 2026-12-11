@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  id="Definitions_asistente_facturacion"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="Camunda Modeler"
+                  exporterVersion="5.2.0">
+
+  <bpmn:process id="Proceso_Facturacion_CFDI" isExecutable="false" name="Asistente Facturación CFDI (México)">
+
+    <!-- ============ START EVENT ============ -->
+    <bpmn:startEvent id="start_1" name="Inicio">
+      <bpmn:outgoing>flow_start_recepcion</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- ============ RECEPCIÓN TICKET TELEGRAM ============ -->
+    <bpmn:receiveTask id="recepcion_ticket" name="Usuario envía ticket (foto o PDF) por Telegram Bot"
+                      camunda:type="external">
+      <bpmn:incoming>flow_start_recepcion</bpmn:incoming>
+      <bpmn:outgoing>flow_recepcion_extraccion</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="canal">telegram</camunda:inputParameter>
+        <camunda:inputParameter name="actor">Usuario</camunda:inputParameter>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <!-- ============ EXTRACCIÓN DE DATOS ============ -->
+    <bpmn:serviceTask id="extraccion_datos" name="Agente extrae datos del ticket (RFC, nombre, monto, fecha, productos, comercio)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_recepcion_extraccion</bpmn:incoming>
+      <bpmn:outgoing>flow_extraccion_validacion</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">extraer_datos_ticket(imagen)</camunda:inputParameter>
+        <camunda:inputParameter name="llm">Ollama local (costo mínimo)</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ VALIDACIÓN DATOS ============ -->
+    <bpmn:exclusiveGateway id="validacion_datos" name="¿Datos del ticket válidos?">
+      <bpmn:incoming>flow_extraccion_validacion</bpmn:incoming>
+      <bpmn:outgoing>flow_valido_solicitar_ticket</bpmn:outgoing>
+      <bpmn:outgoing>flow_valido_guardar</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Solicitar ticket legible -->
+    <bpmn:sendTask id="solicitar_ticket" name="Telegram: solicitar al usuario ticket legible o datos faltantes"
+                   camunda:type="external">
+      <bpmn:incoming>flow_valido_solicitar_ticket</bpmn:incoming>
+      <bpmn:outgoing>flow_solicitar_recepcion</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="actor">Usuario</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <!-- Guardar estado pendiente -->
+    <bpmn:serviceTask id="guardar_pendiente" name="Guardar en SQLite: factura estado = PENDIENTE"
+                      camunda:type="external">
+      <bpmn:incoming>flow_valido_guardar</bpmn:incoming>
+      <bpmn:outgoing>flow_guardre_catalogo</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">guardar_estado(factura, PENDIENTE)</camunda:inputParameter>
+        <camunda:inputParameter name="store">SQLite local</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ CATÁLOGO DE COMERCIOS ============ -->
+    <bpmn:exclusiveGateway id="catalogo_comercio" name="¿Comercio en catálogo SQLite?">
+      <bpmn:incoming>flow_guardre_catalogo</bpmn:incoming>
+      <bpmn:outgoing>flow_no_en_catalogo</bpmn:outgoing>
+      <bpmn:outgoing>flow_si_en_catalogo</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Solicitar portal y credenciales -->
+    <bpmn:sendTask id="solicitar_credenciales" name="Telegram: solicitar portal de facturación y credenciales si las requiere"
+                   camunda:type="external">
+      <bpmn:incoming>flow_no_en_catalogo</bpmn:incoming>
+      <bpmn:outgoing>flow_guardar_comercio</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="actor">Usuario</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <!-- Guardar comercio en catálogo -->
+    <bpmn:serviceTask id="guardar_comercio" name="Guardar comercio y portal en catálogo SQLite"
+                      camunda:type="external">
+      <bpmn:incoming>flow_guardar_comercio</bpmn:incoming>
+      <bpmn:outgoing>flow_navegar_portal</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">consultar_catalogo(comercio)</camunda:inputParameter>
+        <camunda:inputParameter name="store">SQLite local</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ NAVEGACIÓN PORTAŁ ============ -->
+    <bpmn:serviceTask id="navegar_portal" name="Navegar portal del comercio con Playwright headless y generar CFDI"
+                      camunda:type="external">
+      <bpmn:incoming>flow_navegar_portal</bpmn:incoming>
+      <bpmn:outgoing>flow_resultado_factura_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">navegar_portal(url, campos)</camunda:inputParameter>
+        <camunda:inputParameter name="tecnologia">Playwright headless (Chromium en Docker)</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ RESULTADO FACTURA ============ -->
+    <bpmn:exclusiveGateway id="resultado_factura" name="¿Factura generada y timbrada?">
+      <bpmn:incoming>flow_resultado_factura_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_exito_descargar</bpmn:outgoing>
+      <bpmn:outgoing>flow_fallo_reintento</bpmn:outgoing>
+      <bpmn:outgoing>flow_sin_portal_correo</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ============ REINTENTOS (1 y 2) ============ -->
+    <bpmn:serviceTask id="reintento_1" name="Reintento 1 de navegación del portal"
+                      camunda:type="external">
+      <bpmn:incoming>flow_fallo_reintento</bpmn:incoming>
+      <bpmn:outgoing>flow_reintento_1_resultado_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">navegar_portal(url, campos)</camunda:inputParameter>
+        <camunda:inputParameter name="intento">1</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="reintento_1_resultado" name="¿Éxito tras reintento 1?">
+      <bpmn:incoming>flow_reintento_1_resultado_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_reint1_exito</bpmn:outgoing>
+      <bpmn:outgoing>flow_reint1_fallo</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="reintento_2" name="Reintento 2 de navegación del portal"
+                      camunda:type="external">
+      <bpmn:incoming>flow_reint1_fallo</bpmn:incoming>
+      <bpmn:outgoing>flow_reintento_2_resultado_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">navegar_portal(url, campos)</camunda:inputParameter>
+        <camunda:inputParameter name="intento">2</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="reintento_2_resultado" name="¿Éxito tras reintento 2?">
+      <bpmn:incoming>flow_reintento_2_resultado_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_reint2_exito</bpmn:outgoing>
+      <bpmn:outgoing>flow_reint2_fallo</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Notificar fallo al usuario -->
+    <bpmn:sendTask id="notificar_fallo" name="Telegram: notificar fallo tras 2 reintentos, solicitar solución o alternativa al usuario"
+                   camunda:type="external">
+      <bpmn:incoming>flow_reint2_fallo</bpmn:incoming>
+      <bpmn:outgoing>flow_espera_manual_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="actor">Usuario</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:intermediateCatchEvent id="espera_manual" name="Espera intervención manual del usuario">
+      <bpmn:incoming>flow_espera_manual_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_espera_fin</bpmn:outgoing>
+    </bpmn:intermediateCatchEvent>
+
+    <!-- ============ COMERCIO SIN PORTAL (CORREO) ============ -->
+    <bpmn:serviceTask id="enviar_correo" name="Enviar solicitud de factura por correo electrónico (SMTP / Gmail API)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_sin_portal_correo</bpmn:incoming>
+      <bpmn:outgoing>flow_correo_respuesta_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">enviar_correo(destinatario, asunto, cuerpo)</camunda:inputParameter>
+        <camunda:inputParameter name="tecnologia">SMTP / Gmail API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="correo_respuesta" name="¿Respuesta con XML/PDF del comercio?">
+      <bpmn:incoming>flow_correo_respuesta_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_correo_exito</bpmn:outgoing>
+      <bpmn:outgoing>flow_correo_fallo_flow</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sendTask id="correo_fallo_notificar" name="Telegram: notificar al usuario que no llegó respuesta por correo"
+                   camunda:type="external">
+      <bpmn:incoming>flow_correo_fallo_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_correo_fallo_espera</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="actor">Usuario</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <!-- ============ DESCARGA XML Y PDF ============ -->
+    <bpmn:serviceTask id="descargar_archivos" name="Descargar XML y PDF del comercio"
+                      camunda:type="external">
+      <bpmn:incoming>flow_exito_descargar</bpmn:incoming>
+      <bpmn:incoming>flow_reint1_exito</bpmn:incoming>
+      <bpmn:incoming>flow_reint2_exito</bpmn:incoming>
+      <bpmn:incoming>flow_correo_exito</bpmn:incoming>
+      <bpmn:outgoing>flow_descargar_drive_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">descargar_archivos(xml, pdf)</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ GOOGLE DRIVE ============ -->
+    <bpmn:serviceTask id="subir_drive" name="Guardar XML y PDF en Google Drive (organizados por mes, nombrados: Comercio_Fecha_RFC)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_descargar_drive_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_registrar_sheets_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">subir_drive(archivo, carpeta_mes)</camunda:inputParameter>
+        <camunda:inputParameter name="api">Google Drive API</camunda:inputParameter>
+        <camunda:inputParameter name="organizacion">por mes</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ GOOGLE SHEETS ============ -->
+    <bpmn:serviceTask id="registrar_sheets" name="Registrar en Google Sheets (comercio, monto, fecha, RFC, estatus, link Drive)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_registrar_sheets_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_estado_completada_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">registrar_sheets(fila)</camunda:inputParameter>
+        <camunda:inputParameter name="api">Google Sheets API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- ============ ESTADO COMPLETADA ============ -->
+    <bpmn:serviceTask id="estado_completada" name="Actualizar SQLite: factura estado = COMPLETADA"
+                      camunda:type="external">
+      <bpmn:incoming>flow_estado_completada_flow</bpmn:incoming>
+      <bpmn:outgoing>flow_fin_proceso_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">guardar_estado(factura, COMPLETADA)</camunda:inputParameter>
+        <camunda:inputParameter name="store">SQLite local</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="fin_proceso" name="Fin - Factura completada">
+      <bpmn:incoming>flow_fin_proceso_flow</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============ SEQUENCE FLOWS ============ -->
+    <bpmn:sequenceFlow id="flow_start_recepcion" sourceRef="start_1" targetRef="recepcion_ticket" />
+    <bpmn:sequenceFlow id="flow_recepcion_extraccion" sourceRef="recepcion_ticket" targetRef="extraccion_datos" />
+    <bpmn:sequenceFlow id="flow_extraccion_validacion" sourceRef="extraccion_datos" targetRef="validacion_datos" />
+
+    <bpmn:sequenceFlow id="flow_valido_solicitar_ticket" sourceRef="validacion_datos" targetRef="solicitar_ticket">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${datosValidos == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_valido_guardar" sourceRef="validacion_datos" targetRef="guardar_pendiente">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${datosValidos == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_solicitar_recepcion" sourceRef="solicitar_ticket" targetRef="recepcion_ticket" />
+    <bpmn:sequenceFlow id="flow_guardre_catalogo" sourceRef="guardar_pendiente" targetRef="catalogo_comercio" />
+
+    <bpmn:sequenceFlow id="flow_no_en_catalogo" sourceRef="catalogo_comercio" targetRef="solicitar_credenciales">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${enCatalogo == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_si_en_catalogo" sourceRef="catalogo_comercio" targetRef="navegar_portal">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${enCatalogo == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_guardar_comercio" sourceRef="solicitar_credenciales" targetRef="guardar_comercio" />
+    <bpmn:sequenceFlow id="flow_navegar_portal" sourceRef="guardar_comercio" targetRef="navegar_portal" />
+
+    <bpmn:sequenceFlow id="flow_exito_descargar" sourceRef="resultado_factura" targetRef="descargar_archivos">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${facturaGenerada == true && tienePortal == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_fallo_reintento" sourceRef="resultado_factura" targetRef="reintento_1">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${facturaGenerada == false && tienePortal == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_sin_portal_correo" sourceRef="resultado_factura" targetRef="enviar_correo">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${tienePortal == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_reintento_1_resultado_flow" sourceRef="reintento_1" targetRef="reintento_1_resultado" />
+    <bpmn:sequenceFlow id="flow_reint1_exito" sourceRef="reintento_1_resultado" targetRef="descargar_archivos">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${exito == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_reint1_fallo" sourceRef="reintento_1_resultado" targetRef="reintento_2">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${exito == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_reintento_2_resultado_flow" sourceRef="reintento_2" targetRef="reintento_2_resultado" />
+    <bpmn:sequenceFlow id="flow_reint2_exito" sourceRef="reintento_2_resultado" targetRef="descargar_archivos">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${exito == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_reint2_fallo" sourceRef="reintento_2_resultado" targetRef="notificar_fallo">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${exito == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_espera_manual_flow" sourceRef="notificar_fallo" targetRef="espera_manual" />
+    <bpmn:sequenceFlow id="flow_espera_fin" sourceRef="espera_manual" targetRef="fin_proceso" />
+
+    <bpmn:sequenceFlow id="flow_correo_respuesta_flow" sourceRef="enviar_correo" targetRef="correo_respuesta" />
+    <bpmn:sequenceFlow id="flow_correo_exito" sourceRef="correo_respuesta" targetRef="descargar_archivos">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${respuestaRecibida == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_correo_fallo_flow" sourceRef="correo_respuesta" targetRef="correo_fallo_notificar">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${respuestaRecibida == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_correo_fallo_espera" sourceRef="correo_fallo_notificar" targetRef="espera_manual" />
+
+    <bpmn:sequenceFlow id="flow_descargar_drive_flow" sourceRef="descargar_archivos" targetRef="subir_drive" />
+    <bpmn:sequenceFlow id="flow_registrar_sheets_flow" sourceRef="subir_drive" targetRef="registrar_sheets" />
+    <bpmn:sequenceFlow id="flow_estado_completada_flow" sourceRef="registrar_sheets" targetRef="estado_completada" />
+    <bpmn:sequenceFlow id="flow_fin_proceso_flow" sourceRef="estado_completada" targetRef="fin_proceso" />
+
+  </bpmn:process>
+
+  <!-- ============ PROCESO REPORTE EJECUTIVO DIARIO ============ -->
+  <bpmn:process id="Reporte_Ejecutivo_Diario" isExecutable="false" name="Reporte Ejecutivo Diario de Facturas">
+
+    <bpmn:startEvent id="start_reporte" name="Cron: 23:59 CDMX cada día">
+      <bpmn:outgoing>flow_reporte_inicio</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:exclusiveGateway id="reporte_validacion" name="¿Hay facturas nuevas hoy?">
+      <bpmn:incoming>flow_reporte_inicio</bpmn:incoming>
+      <bpmn:outgoing>flow_reporte_no_hay</bpmn:outgoing>
+      <bpmn:outgoing>flow_reporte_si_hay</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:endEvent id="reporte_fin_sin_enviar" name="Fin - No hay facturas nuevas, no se envía reporte">
+      <bpmn:incoming>flow_reporte_no_hay</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sendTask id="enviar_reporte" name="Telegram: reporte ejecutivo diario con facturas del día y su estatus"
+                   camunda:type="external">
+      <bpmn:incoming>flow_reporte_si_hay</bpmn:incoming>
+      <bpmn:outgoing>flow_reporte_fin_flow</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="frecuencia">diario 23:59 CDMX</camunda:inputParameter>
+        <camunda:inputParameter name="condicion">solo si hay facturas nuevas</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:endEvent id="reporte_fin" name="Fin - Reporte enviado">
+      <bpmn:incoming>flow_reporte_fin_flow</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="flow_reporte_inicio" sourceRef="start_reporte" targetRef="reporte_validacion" />
+    <bpmn:sequenceFlow id="flow_reporte_no_hay" sourceRef="reporte_validacion" targetRef="reporte_fin_sin_enviar">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${facturasNuevas == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_reporte_si_hay" sourceRef="reporte_validacion" targetRef="enviar_reporte">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${facturasNuevas == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_reporte_fin_flow" sourceRef="enviar_reporte" targetRef="reporte_fin" />
+
+  </bpmn:process>
+
+</bpmn:definitions>
