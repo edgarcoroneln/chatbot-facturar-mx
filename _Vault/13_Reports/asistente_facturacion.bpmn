@@ -356,4 +356,234 @@
 
   </bpmn:process>
 
+  <!-- ============ PROCESO CONFIGURACIÓN INICIAL (ONBOARDING) ============ -->
+  <bpmn:process id="Configuracion_Inicial" isExecutable="false" name="Configuración Inicial del Usuario">
+
+    <bpmn:startEvent id="start_onboarding" name="Inicio - Primera ejecución del sistema">
+      <bpmn:outgoing>flow_onboarding_inicio</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- Datos fiscales -->
+    <bpmn:receiveTask id="solicitar_datos_fiscales" name="Telegram: solicitar datos fiscales del usuario (RFC, nombre, régimen, CP)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_onboarding_inicio</bpmn:incoming>
+      <bpmn:outgoing>flow_datos_fiscales_recibidos</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="datos">RFC, nombre, régimen fiscal, código postal</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <!-- Carta de situación fiscal opcional -->
+    <bpmn:exclusiveGateway id="carta_situacion" name="¿Usuario sube carta de situación fiscal?">
+      <bpmn:incoming>flow_datos_fiscales_recibidos</bpmn:incoming>
+      <bpmn:outgoing>flow_con_carta</bpmn:outgoing>
+      <bpmn:outgoing>flow_sin_carta</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:receiveTask id="recibir_carta" name="Telegram: recibir PDF de carta de situación fiscal del SAT"
+                      camunda:type="external">
+      <bpmn:incoming>flow_con_carta</bpmn:incoming>
+      <bpmn:outgoing>flow_extraer_carta</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+        <camunda:inputParameter name="archivo">carta_situacion_fiscal.pdf</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <bpmn:serviceTask id="extraer_carta" name="Agente extrae datos fiscales de la carta de situación fiscal"
+                      camunda:type="external">
+      <bpmn:incoming>flow_extraer_carta</bpmn:incoming>
+      <bpmn:outgoing>flow_confirmar_datos</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">extraer_datos_carta_situacion(pdf)</camunda:inputParameter>
+        <camunda:inputParameter name="llm">Ollama local</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:sendTask id="confirmar_datos" name="Telegram: mostrar datos extraídos y solicitar confirmación al usuario"
+                   camunda:type="external">
+      <bpmn:incoming>flow_confirmar_datos</bpmn:incoming>
+      <bpmn:outgoing>flow_datos_confirmados</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:exclusiveGateway id="datos_confirmados" name="¿Usuario confirma los datos?">
+      <bpmn:incoming>flow_datos_confirmados</bpmn:incoming>
+      <bpmn:outgoing>flow_datos_ok</bpmn:outgoing>
+      <bpmn:outgoing>flow_datos_correccion</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sendTask id="solicitar_correccion" name="Telegram: solicitar al usuario corregir datos fiscales manualmente"
+                   camunda:type="external">
+      <bpmn:incoming>flow_datos_correccion</bpmn:incoming>
+      <bpmn:outgoing>flow_recibir_correccion</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:receiveTask id="recibir_correccion" name="Telegram: recibir datos fiscales corregidos del usuario"
+                      camunda:type="external">
+      <bpmn:incoming>flow_solicitar_correccion</bpmn:incoming>
+      <bpmn:outgoing>flow_datos_ok</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <bpmn:serviceTask id="guardar_datos_fiscales" name="Guardar datos fiscales del usuario en SQLite"
+                      camunda:type="external">
+      <bpmn:incoming>flow_datos_ok</bpmn:incoming>
+      <bpmn:incoming>flow_sin_carta</bpmn:incoming>
+      <bpmn:outgoing>flow_config_drive</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">guardar_usuario_emisor(rfc, nombre, regimen, cp, correo)</camunda:inputParameter>
+        <camunda:inputParameter name="store">SQLite local</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- Google Drive -->
+    <bpmn:sendTask id="solicitar_drive" name="Telegram: solicitar ID o URL de carpeta de Google Drive destino"
+                   camunda:type="external">
+      <bpmn:incoming>flow_config_drive</bpmn:incoming>
+      <bpmn:outgoing>flow_recibir_drive</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:receiveTask id="recibir_drive" name="Telegram: recibir ID de carpeta de Google Drive"
+                      camunda:type="external">
+      <bpmn:incoming>flow_solicitar_drive</bpmn:incoming>
+      <bpmn:outgoing>flow_conectar_drive</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <bpmn:serviceTask id="conectar_drive" name="Conectar y validar acceso a Google Drive (OAuth)"
+                      camunda:type="external">
+      <bpmn:incoming>flow_recibir_drive</bpmn:incoming>
+      <bpmn:outgoing>flow_crear_carpetas_drive</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">conectar_google_drive(carpeta_id)</camunda:inputParameter>
+        <camunda:inputParameter name="api">Google Drive API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="crear_carpetas_drive" name="Crear estructura de carpetas por mes en Google Drive"
+                      camunda:type="external">
+      <bpmn:incoming>flow_crear_carpetas_drive</bpmn:incoming>
+      <bpmn:outgoing>flow_config_sheets</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">crear_estructura_carpetas_mes()</camunda:inputParameter>
+        <camunda:inputParameter name="organizacion">por mes (YYYY-MM_Mes)</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- Google Sheets -->
+    <bpmn:sendTask id="solicitar_sheets" name="Telegram: solicitar ID o URL de Google Sheets para registro"
+                   camunda:type="external">
+      <bpmn:incoming>flow_config_sheets</bpmn:incoming>
+      <bpmn:outgoing>flow_recibir_sheets</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:receiveTask id="recibir_sheets" name="Telegram: recibir ID de hoja de Google Sheets"
+                      camunda:type="external">
+      <bpmn:incoming>flow_solicitar_sheets</bpmn:incoming>
+      <bpmn:outgoing>flow_conectar_sheets</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <bpmn:serviceTask id="conectar_sheets" name="Conectar Google Sheets y crear columnas de registro"
+                      camunda:type="external">
+      <bpmn:incoming>flow_recibir_sheets</bpmn:incoming>
+      <bpmn:outgoing>flow_config_telegram</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">conectar_google_sheets(sheets_id)</camunda:inputParameter>
+        <camunda:inputParameter name="api">Google Sheets API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <!-- Telegram Bot -->
+    <bpmn:sendTask id="solicitar_telegram" name="Telegram: solicitar Bot Token y validar chat_id"
+                   camunda:type="external">
+      <bpmn:incoming>flow_config_telegram</bpmn:incoming>
+      <bpmn:outgoing>flow_recibir_telegram</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:sendTask>
+
+    <bpmn:receiveTask id="recibir_telegram" name="Telegram: recibir Bot Token del usuario"
+                      camunda:type="external">
+      <bpmn:incoming>flow_solicitar_telegram</bpmn:incoming>
+      <bpmn:outgoing>flow_validar_telegram</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:receiveTask>
+
+    <bpmn:serviceTask id="validar_telegram" name="Validar conexión con Telegram Bot API"
+                      camunda:type="external">
+      <bpmn:incoming>flow_recibir_telegram</bpmn:incoming>
+      <bpmn:outgoing>flow_onboarding_completo</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:inputParameter name="tool">validar_telegram_bot(token)</camunda:inputParameter>
+        <camunda:inputParameter name="api">Telegram Bot API</camunda:inputParameter>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="onboarding_completo" name="Fin - Sistema configurado y listo para facturar">
+      <bpmn:incoming>flow_onboarding_completo</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Sequence flows Configuración Inicial -->
+    <bpmn:sequenceFlow id="flow_onboarding_inicio" sourceRef="start_onboarding" targetRef="solicitar_datos_fiscales" />
+    <bpmn:sequenceFlow id="flow_datos_fiscales_recibidos" sourceRef="solicitar_datos_fiscales" targetRef="carta_situacion" />
+
+    <bpmn:sequenceFlow id="flow_con_carta" sourceRef="carta_situacion" targetRef="recibir_carta">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${subeCarta == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_sin_carta" sourceRef="carta_situacion" targetRef="guardar_datos_fiscales">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${subeCarta == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_extraer_carta_flow" sourceRef="recibir_carta" targetRef="extraer_carta" />
+    <bpmn:sequenceFlow id="flow_confirmar_datos_flow" sourceRef="extraer_carta" targetRef="confirmar_datos" />
+
+    <bpmn:sequenceFlow id="flow_datos_ok" sourceRef="confirmar_datos" targetRef="datos_confirmados">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${usuarioConfirma == true}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_datos_correccion" sourceRef="confirmar_datos" targetRef="solicitar_correccion">
+      <bpmn:conditionExpression xsi:type="tFormalExpression"><![CDATA[${usuarioConfirma == false}]]></bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="flow_recibir_correccion_flow" sourceRef="solicitar_correccion" targetRef="recibir_correccion" />
+    <bpmn:sequenceFlow id="flow_datos_ok_correccion" sourceRef="recibir_correccion" targetRef="guardar_datos_fiscales" />
+
+    <bpmn:sequenceFlow id="flow_config_drive_flow" sourceRef="guardar_datos_fiscales" targetRef="solicitar_drive" />
+    <bpmn:sequenceFlow id="flow_recibir_drive_flow" sourceRef="solicitar_drive" targetRef="recibir_drive" />
+    <bpmn:sequenceFlow id="flow_conectar_drive_flow" sourceRef="recibir_drive" targetRef="conectar_drive" />
+    <bpmn:sequenceFlow id="flow_crear_carpetas_drive_flow" sourceRef="conectar_drive" targetRef="crear_carpetas_drive" />
+    <bpmn:sequenceFlow id="flow_config_sheets_flow" sourceRef="crear_carpetas_drive" targetRef="solicitar_sheets" />
+
+    <bpmn:sequenceFlow id="flow_recibir_sheets_flow" sourceRef="solicitar_sheets" targetRef="recibir_sheets" />
+    <bpmn:sequenceFlow id="flow_conectar_sheets_flow" sourceRef="recibir_sheets" targetRef="conectar_sheets" />
+    <bpmn:sequenceFlow id="flow_config_telegram_flow" sourceRef="conectar_sheets" targetRef="solicitar_telegram" />
+
+    <bpmn:sequenceFlow id="flow_recibir_telegram_flow" sourceRef="solicitar_telegram" targetRef="recibir_telegram" />
+    <bpmn:sequenceFlow id="flow_validar_telegram_flow" sourceRef="recibir_telegram" targetRef="validar_telegram" />
+    <bpmn:sequenceFlow id="flow_onboarding_completo_flow" sourceRef="validar_telegram" targetRef="onboarding_completo" />
+
+  </bpmn:process>
+
 </bpmn:definitions>

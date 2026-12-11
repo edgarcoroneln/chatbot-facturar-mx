@@ -27,7 +27,15 @@ Diagrama BPMN que mapee procesos de comunicación, tools, actores, etc.
   6. Correo: sí, para comercios sin portal
   7. Stack: Go hexagonal + Playwright headless + Ollama local + Gemini frontera
   8. Persistencia: SQLite local en contenedor Docker
+- Configuración inicial (onboarding) agregada al alcance:
+  - Datos fiscales del usuario emisor (RFC, nombre, régimen, CP)
+  - Carta de situación fiscal del SAT (opcional, auto-extracción)
+  - Configuración Google Drive (carpeta destino, OAuth)
+  - Configuración Google Sheets (registro de facturas)
+  - Configuración Telegram Bot (token, chat_id)
 - Stack decidido y documentado en ADR-001
-- Diagrama BPMN creado: `_Vault/13_Reports/asistente_facturacion.bpmn` (2 procesos, 34 sequence flows)
+- Diagrama BPMN creado: `_Vault/13_Reports/asistente_facturacion.bpmn` (3 procesos: Facturación CFDI, Reporte Ejecutivo Diario, Configuración Inicial; 55 sequence flows)
 - Versión Mermaid: `_Vault/13_Reports/BPMN_diagrama.md`
-- Pendiente: subir a GitHub (repo remoto por definir)
+- Historias de Usuario: 15 originales + 5 de configuración inicial = 20 HUs (75 story points)
+- Repositorio GitHub: https://github.com/edgarcoroneln/chatbot-facturar-mx.git (push OK)
+- Pendiente: implementar esqueleto Go hexagonal
