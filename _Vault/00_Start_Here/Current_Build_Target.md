@@ -37,5 +37,16 @@ Diagrama BPMN que mapee procesos de comunicación, tools, actores, etc.
 - Diagrama BPMN creado: `_Vault/13_Reports/asistente_facturacion.bpmn` (3 procesos: Facturación CFDI, Reporte Ejecutivo Diario, Configuración Inicial; 55 sequence flows)
 - Versión Mermaid: `_Vault/13_Reports/BPMN_diagrama.md`
 - Historias de Usuario: 15 originales + 5 de configuración inicial = 20 HUs (75 story points)
-- Repositorio GitHub: https://github.com/edgarcoroneln/chatbot-facturar-mx.git (push OK)
-- Pendiente: implementar esqueleto Go hexagonal
+- Esqueleto Go hexagonal implementado:
+  - cmd/internal/main.go (wiring de dependencias)
+  - internal/core/domain/ (entidades: Factura, Comercio, UsuarioEmisor, EstadoFactura)
+  - internal/core/ports/ (interfaces de repositorios y servicios externos)
+  - internal/core/services/ (FacturacionService, OnboardingService)
+  - api/infrastructure/ (adaptadores: telegram, sqlite, playwright, googledrive, googlesheets, smtp)
+  - Dockerfile (multi-stage, builder + alpine con Chromium)
+  - docker-compose.yml (volumen persistente SQLite)
+  - .env.example (todas las variables de entorno)
+  - go.mod (dependencias listas)
+- Modo polling para desarrollo local; webhook listo para producción en VPS
+- NOTA: Go no instalado en este entorno, verificar compilación localmente con `go build ./...`
+- Repositorio GitHub: https://github.com/edgarcoroneln/chatbot-facturar-mx.git (push pendiente)

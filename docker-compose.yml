@@ -1,0 +1,27 @@
+version: "3.8"
+
+services:
+  asistente-facturacion:
+    build: .
+    container_name: asistente-facturacion
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - asistente_data:/app/data
+    ports:
+      - "8080:8080"
+    # Playwright/Chromium necesita estos flags en contenedor
+    environment:
+      - CHROME_PATH=/usr/bin/chromium-browser
+      - TZ=America/Mexico_City
+    networks:
+      - asistente-net
+
+volumes:
+  asistente_data:
+    driver: local
+
+networks:
+  asistente-net:
+    driver: bridge
