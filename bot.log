@@ -1,0 +1,8 @@
+2026/12/10 21:09:56 Iniciando Asistente Facturación CFDI (México)
+2026/12/10 21:09:56 SQLite inicializado en: ./data/asistente.db
+2026/12/10 21:09:57 Autorizado en cuenta asistente_facturar_mx_bot
+2026/12/10 21:09:59 Playwright/Chromium iniciado (headless=true)
+2026/12/10 21:10:01 Ollama conectado correctamente
+2026/12/10 21:10:01 Servicios de dominio conectados al bot de Telegram
+2026/12/10 21:10:01 Modo polling activado (local)
+2026/12/10 21:10:01 Bot de Telegram iniciado en modo polling. Esperando mensajes...
