@@ -5,11 +5,26 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
 	"asistente-facturacion/internal/core/services"
+)
+
+// EstadoUsuario representa en qué paso está el usuario en la configuración
+type EstadoUsuario string
+
+const (
+	EstadoInicial          EstadoUsuario = "inicial"
+	EstadoEsperaRFC        EstadoUsuario = "espera_rfc"
+	EstadoEsperaNombre     EstadoUsuario = "espera_nombre"
+	EstadoEsperaRegimen    EstadoUsuario = "espera_regimen"
+	EstadoEsperaCP         EstadoUsuario = "espera_cp"
+	EstadoEsperaCorreo     EstadoUsuario = "espera_correo"
+	EstadoEsperaDrive      EstadoUsuario = "espera_drive"
+	EstadoEsperaSheets     EstadoUsuario = "espera_sheets"
 )
 
 // Bot implementa el bot de Telegram con polling y botones inline
@@ -19,7 +34,9 @@ type Bot struct {
 	mode           string
 	facturacionSvc *services.FacturacionService
 	onboardingSvc  *services.OnboardingService
-	chatID         int64 // chat ID del usuario propietario
+	chatID         int64                                    // chat ID del usuario propietario
+	estadosUsuarios map[int64]EstadoUsuario                 // estado de configuración por usuario
+	datosUsuario    map[int64]map[string]string             // datos temporales del usuario en configuración
 }
 
 // NewBot crea una instancia del bot de Telegram
@@ -34,9 +51,11 @@ func NewBot(token, mode string) (*Bot, error) {
 	log.Printf("Autorizado en cuenta %s", api.Self.UserName)
 
 	return &Bot{
-		api:   api,
-		token: token,
-		mode:  mode,
+		api:             api,
+		token:           token,
+		mode:            mode,
+		estadosUsuarios: make(map[int64]EstadoUsuario),
+		datosUsuario:    make(map[int64]map[string]string),
 	}, nil
 }
 
@@ -180,7 +199,23 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 	case "menu_principal":
 		b.enviarMenuPrincipal(chatID)
 	case "btn_config":
-		b.cmdConfig(chatID)
+		b.iniciarConfiguracion(chatID)
+	case "btn_config_rfc":
+		b.pedirRFC(chatID)
+	case "btn_config_nombre":
+		b.pedirNombre(chatID)
+	case "btn_config_regimen":
+		b.pedirRegimen(chatID)
+	case "btn_config_cp":
+		b.pedirCP(chatID)
+	case "btn_config_correo":
+		b.pedirCorreo(chatID)
+	case "btn_config_drive":
+		b.pedirDrive(chatID)
+	case "btn_config_sheets":
+		b.pedirSheets(chatID)
+	case "btn_config_saltar":
+		b.saltarPasoConfig(chatID)
 	case "btn_estado":
 		b.cmdEstado(chatID)
 	case "btn_comercios":
@@ -198,28 +233,32 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 	}
 }
 
-// enviarMenuPrincipal muestra el menú con botones inline
+// enviarMenuPrincipal muestra el menú principal con botones grandes y claros
 func (b *Bot) enviarMenuPrincipal(chatID int64) {
 	texto := `
-🤖 *Asistente de Facturación CFDI (México)*
+🤖 *Asistente de Facturación CFDI*
 
-Bienvenido. Selecciona una opción del menú:
+Selecciona una opción:
 `
 
 	botones := [][]tgbotapi.InlineKeyboardButton{
 		{
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ Configurar datos fiscales", "btn_config"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ 1. Configurar mis datos", "btn_config"),
 		},
 		{
-			tgbotapi.NewInlineKeyboardButtonData("📊 Estado de facturas", "btn_estado"),
-			tgbotapi.NewInlineKeyboardButtonData("🏪 Comercios", "btn_comercios"),
+			tgbotapi.NewInlineKeyboardButtonData("📊 2. Estado de mis facturas", "btn_estado"),
 		},
 		{
-			tgbotapi.NewInlineKeyboardButtonData("📷 Facturar ticket", "btn_facturar"),
-			tgbotapi.NewInlineKeyboardButtonData("☁️ Google Drive", "btn_drive"),
+			tgbotapi.NewInlineKeyboardButtonData("🏪 3. Comercios registrados", "btn_comercios"),
 		},
 		{
-			tgbotapi.NewInlineKeyboardButtonData("📋 Google Sheets", "btn_sheets"),
+			tgbotapi.NewInlineKeyboardButtonData("📷 4. Facturar un ticket", "btn_facturar"),
+		},
+		{
+			tgbotapi.NewInlineKeyboardButtonData("☁️ 5. Configurar Google Drive", "btn_drive"),
+			tgbotapi.NewInlineKeyboardButtonData("📋 6. Configurar Google Sheets", "btn_sheets"),
+		},
+		{
 			tgbotapi.NewInlineKeyboardButtonData("❓ Ayuda", "btn_ayuda"),
 		},
 	}
@@ -268,7 +307,7 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message) {
 	case "start":
 		b.enviarMenuPrincipal(chatID)
 	case "config":
-		b.cmdConfig(chatID)
+		b.iniciarConfiguracion(chatID)
 	case "estado":
 		b.cmdEstado(chatID)
 	case "comercios":
@@ -290,24 +329,234 @@ func (b *Bot) cmdStart(chatID int64) {
 	b.enviarMenuPrincipal(chatID)
 }
 
-// cmdConfig inicia el proceso de configuración
-func (b *Bot) cmdConfig(chatID int64) {
+// iniciarConfiguracion comienza el flujo paso a paso de configuración
+func (b *Bot) iniciarConfiguracion(chatID int64) {
+	b.limpiarDatosUsuario(chatID)
+	b.pedirRFC(chatID)
+}
+
+// pedirRFC solicita el RFC del usuario
+func (b *Bot) pedirRFC(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaRFC)
+
 	texto := `
-⚙️ *Configuración Inicial*
+⚙️ *Configuración - Paso 1 de 7*
 
-Para configurar el sistema necesito tus datos fiscales. Envía la información en este formato:
+Ingresa tu *RFC* (con homoclave, 12 o 13 caracteres):
 
-*RFC|Nombre|Régimen Fiscal|Código Postal|Correo*
+Ejemplo: ` + "`XEXX010101000`" + `
 
-Ejemplo:
-` + "`XEXX010101000|Juan Pérez|601|06500|juan@email.com`" + `
-
-*Opcional:* También puedes enviar tu carta de situación fiscal (PDF del SAT) y el agente extraerá los datos automáticamente.
-
-Luego configuraremos Google Drive y Google Sheets.
+También puedes enviar tu carta de situación fiscal (PDF del SAT) para extraerlo automáticamente.
 `
 
 	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirNombre solicita el nombre o razón social
+func (b *Bot) pedirNombre(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaNombre)
+
+	texto := `
+⚙️ *Configuración - Paso 2 de 7*
+
+Ingresa tu *nombre o razón social*:
+
+Ejemplo: ` + "`Juan Pérez`" + ` o ` + "`Mi Empresa S.A. de C.V.`" + `
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirRegimen solicita el régimen fiscal
+func (b *Bot) pedirRegimen(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaRegimen)
+
+	texto := `
+⚙️ *Configuración - Paso 3 de 7*
+
+Ingresa tu *régimen fiscal* (SAT):
+
+Ejemplo: ` + "`601`" + ` (General de personas físicas)
+
+Si no lo sabes, escribe "Desconocido".
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirCP solicita el código postal
+func (b *Bot) pedirCP(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaCP)
+
+	texto := `
+⚙️ *Configuración - Paso 4 de 7*
+
+Ingresa tu *código postal* (5 dígitos):
+
+Ejemplo: ` + "`06500`" + `
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirCorreo solicita el correo electrónico
+func (b *Bot) pedirCorreo(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaCorreo)
+
+	texto := `
+⚙️ *Configuración - Paso 5 de 7*
+
+Ingresa tu *correo electrónico*:
+
+Ejemplo: ` + "`usuario@email.com`" + `
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirDrive solicita la carpeta de Google Drive
+func (b *Bot) pedirDrive(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaDrive)
+
+	texto := `
+☁️ *Configuración - Paso 6 de 7*
+
+Envía el *ID o URL de la carpeta de Google Drive* donde se guardarán tus facturas (XML y PDF).
+
+Ejemplo: ` + "`https://drive.google.com/drive/folders/abc123`" + ` o solo ` + "`abc123`" + `
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// pedirSheets solicita la hoja de Google Sheets
+func (b *Bot) pedirSheets(chatID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaSheets)
+
+	texto := `
+📋 *Configuración - Paso 7 de 7*
+
+Envía el *ID o URL de tu hoja de Google Sheets* donde se registrarán las facturas.
+
+Ejemplo: ` + "`https://docs.google.com/spreadsheets/d/abc123`" + ` o solo ` + "`abc123`" + `
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// saltarPasoConfig avanza al siguiente paso omitiendo el actual
+func (b *Bot) saltarPasoConfig(chatID int64) {
+	estado := b.getEstadoUsuario(chatID)
+
+	switch estado {
+	case EstadoEsperaRFC:
+		b.pedirNombre(chatID)
+	case EstadoEsperaNombre:
+		b.pedirRegimen(chatID)
+	case EstadoEsperaRegimen:
+		b.pedirCP(chatID)
+	case EstadoEsperaCP:
+		b.pedirCorreo(chatID)
+	case EstadoEsperaCorreo:
+		b.pedirDrive(chatID)
+	case EstadoEsperaDrive:
+		b.pedirSheets(chatID)
+	case EstadoEsperaSheets:
+		b.finalizarConfiguracion(chatID)
+	default:
+		b.enviarMenuPrincipal(chatID)
+	}
+}
+
+// finalizarConfiguracion guarda todos los datos y termina la configuración
+func (b *Bot) finalizarConfiguracion(chatID int64) {
+	datos := b.datosUsuario[chatID]
+
+	if datos == nil {
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	rfc := datos["rfc"]
+	nombre := datos["nombre"]
+	regimen := datos["regimen"]
+	cp := datos["cp"]
+	correo := datos["correo"]
+
+	if rfc == "" {
+		b.EnviarMensajeConBotones(chatID,
+			"⚠️ El RFC es obligatorio para configurar tus datos fiscales.",
+			[][]tgbotapi.InlineKeyboardButton{
+				{tgbotapi.NewInlineKeyboardButtonData("⚙️ Ingresar RFC", "btn_config_rfc")},
+				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+			},
+		)
+		return
+	}
+
+	err := b.onboardingSvc.ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo)
+	if err != nil {
+		b.EnviarMensajeConBotones(chatID,
+			fmt.Sprintf("❌ Error: %s", err.Error()),
+			[][]tgbotapi.InlineKeyboardButton{
+				{tgbotapi.NewInlineKeyboardButtonData("🔙 Intentar de nuevo", "btn_config")},
+				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+			},
+		)
+		return
+	}
+
+	b.limpiarDatosUsuario(chatID)
+
+	texto := `
+✅ *Configuración completada*
+
+Tus datos fiscales han sido guardados:
+• RFC: ` + rfc + `
+• Nombre: ` + nombre + `
+• Régimen: ` + regimen + `
+• CP: ` + cp + `
+
+Ahora puedes facturar tickets por este chat.
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("📷 Facturar ticket", "btn_facturar")},
 		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
 	}
 
@@ -521,11 +770,38 @@ func (b *Bot) manejarDocumento(msg *tgbotapi.Message) {
 // manejarTexto procesa mensajes de texto (respuestas a solicitudes del agente)
 func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 	chatID := msg.Chat.ID
-	texto := msg.Text
+	texto := strings.TrimSpace(msg.Text)
 
 	log.Printf("Texto recibido de chat %d: %s", chatID, texto)
 
-	// Intentar parsear como datos fiscales (formato: RFC|Nombre|Régimen|CP|Correo)
+	// Si el usuario está en un estado de configuración, procesar el dato según el paso
+	estado := b.getEstadoUsuario(chatID)
+
+	switch estado {
+	case EstadoEsperaRFC:
+		b.procesarRFC(chatID, texto)
+		return
+	case EstadoEsperaNombre:
+		b.procesarNombre(chatID, texto)
+		return
+	case EstadoEsperaRegimen:
+		b.procesarRegimen(chatID, texto)
+		return
+	case EstadoEsperaCP:
+		b.procesarCP(chatID, texto)
+		return
+	case EstadoEsperaCorreo:
+		b.procesarCorreo(chatID, texto)
+		return
+	case EstadoEsperaDrive:
+		b.procesarDrive(chatID, texto)
+		return
+	case EstadoEsperaSheets:
+		b.procesarSheets(chatID, texto)
+		return
+	}
+
+	// Intentar parsear como datos fiscales (formato legacy: RFC|Nombre|Régimen|CP|Correo)
 	if strings.Contains(texto, "|") {
 		partes := strings.Split(texto, "|")
 		if len(partes) == 5 {
@@ -540,8 +816,9 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 				b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error: %s", err.Error()))
 				return
 			}
+			b.limpiarDatosUsuario(chatID)
 			b.EnviarMensajeConBotones(chatID,
-				"✅ Datos fiscales configurados correctamente.\n\nAhora configura tu carpeta de Google Drive. Envía el ID o URL de la carpeta.",
+				"✅ Datos fiscales configurados correctamente.",
 				[][]tgbotapi.InlineKeyboardButton{
 					{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
 				},
@@ -554,7 +831,129 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 	b.enviarMenuPrincipal(chatID)
 }
 
+// procesarRFC guarda el RFC y pide el nombre
+func (b *Bot) procesarRFC(chatID int64, texto string) {
+	if !validarRFCMexicano(texto) {
+		b.EnviarMensajeConBotones(chatID,
+			"❌ RFC inválido. Debe tener 12 o 13 caracteres.\n\nEjemplo: `XEXX010101000`",
+			[][]tgbotapi.InlineKeyboardButton{
+				{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
+				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+			},
+		)
+		return
+	}
+	b.setDatoUsuario(chatID, "rfc", texto)
+	b.pedirNombre(chatID)
+}
+
+// procesarNombre guarda el nombre y pide el régimen
+func (b *Bot) procesarNombre(chatID int64, texto string) {
+	if texto == "" {
+		b.pedirRegimen(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "nombre", texto)
+	b.pedirRegimen(chatID)
+}
+
+// procesarRegimen guarda el régimen y pide el CP
+func (b *Bot) procesarRegimen(chatID int64, texto string) {
+	if texto == "" {
+		b.pedirCP(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "regimen", texto)
+	b.pedirCP(chatID)
+}
+
+// procesarCP guarda el CP y pide el correo
+func (b *Bot) procesarCP(chatID int64, texto string) {
+	if texto == "" {
+		b.pedirCorreo(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "cp", texto)
+	b.pedirCorreo(chatID)
+}
+
+// procesarCorreo guarda el correo y pide Drive
+func (b *Bot) procesarCorreo(chatID int64, texto string) {
+	if texto == "" {
+		b.pedirDrive(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "correo", texto)
+	b.pedirDrive(chatID)
+}
+
+// procesarDrive guarda el ID de Drive y pide Sheets
+func (b *Bot) procesarDrive(chatID int64, texto string) {
+	if texto == "" {
+		b.pedirSheets(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "drive", texto)
+	b.pedirSheets(chatID)
+}
+
+// procesarSheets guarda el ID de Sheets y finaliza
+func (b *Bot) procesarSheets(chatID int64, texto string) {
+	if texto == "" {
+		b.finalizarConfiguracion(chatID)
+		return
+	}
+	b.setDatoUsuario(chatID, "sheets", texto)
+	b.finalizarConfiguracion(chatID)
+}
+
+// validarRFCMexicano valida que el RFC tenga el formato correcto de México
+func validarRFCMexicano(rfc string) bool {
+	rfc = strings.ToUpper(strings.TrimSpace(rfc))
+	if len(rfc) != 12 && len(rfc) != 13 {
+		return false
+	}
+	patron := `^[A-ZÑ]{3,4}[0-9]{6}[A-Z0-9]{3}$`
+	match, _ := regexp.MatchString(patron, rfc)
+	return match
+}
+
 // ObtenerChatID retorna el chat ID registrado
 func (b *Bot) ObtenerChatID() int64 {
 	return b.chatID
+}
+
+// getEstadoUsuario retorna el estado actual de configuración del usuario
+func (b *Bot) getEstadoUsuario(chatID int64) EstadoUsuario {
+	if estado, ok := b.estadosUsuarios[chatID]; ok {
+		return estado
+	}
+	return EstadoInicial
+}
+
+// setEstadoUsuario establece el estado de configuración del usuario
+func (b *Bot) setEstadoUsuario(chatID int64, estado EstadoUsuario) {
+	b.estadosUsuarios[chatID] = estado
+}
+
+// getDatoUsuario retorna un dato temporal del usuario
+func (b *Bot) getDatoUsuario(chatID int64, clave string) string {
+	if datos, ok := b.datosUsuario[chatID]; ok {
+		return datos[clave]
+	}
+	return ""
+}
+
+// setDatoUsuario guarda un dato temporal del usuario
+func (b *Bot) setDatoUsuario(chatID int64, clave, valor string) {
+	if b.datosUsuario[chatID] == nil {
+		b.datosUsuario[chatID] = make(map[string]string)
+	}
+	b.datosUsuario[chatID][clave] = valor
+}
+
+// limpiarDatosUsuario limpia los datos temporales del usuario
+func (b *Bot) limpiarDatosUsuario(chatID int64) {
+	delete(b.datosUsuario, chatID)
+	b.estadosUsuarios[chatID] = EstadoInicial
 }
