@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"asistente-facturacion/internal/core/domain"
@@ -66,8 +67,10 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 	}
 
 	// 3. Validar datos críticos
-	if !s.validarDatos(datos) {
-		s.telegram.EnviarMensaje(chatID, "⚠️ Faltan datos del ticket (RFC, monto, fecha). Por favor envía uno legible.")
+	validos, faltantes := s.validarDatos(datos)
+	if !validos {
+		msg := "⚠️ Faltan datos del ticket: " + strings.Join(faltantes, ", ") + ". Por favor envía uno legible."
+		s.telegram.EnviarMensaje(chatID, msg)
 		return errors.New("datos incompletos")
 	}
 
@@ -90,24 +93,57 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return err
 	}
 
-	// 5. Consultar catálogo de comercios
+		// 5. Consultar catálogo de comercios
 	comercio, err := s.comercioRepo.ObtenerComercioPorNombre(factura.Comercio)
 	if err != nil {
-		// Comercio nuevo: solicitar portal al usuario
-		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. ¿Cuál es el portal de facturación?")
-		return nil // queda esperando respuesta del usuario
+		// Comercio nuevo: marcar factura como esperando datos del usuario
+		factura.Estado = domain.EstadoEsperando
+		factura.Notas = "Comercio nuevo: pendiente de proporcionar portal de facturación"
+		if err2 := s.facturaRepo.GuardarFactura(factura); err2 != nil {
+			return err2
+		}
+		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. Proporciona el portal de facturación y las credenciales si las requiere.")
+		return nil // queda esperando respuesta del usuario (HU-06)
 	}
 
 	// 6. Navegar portal del comercio
 	return s.procesarNavegacion(chatID, factura, comercio)
 }
 
+// RegistrarComercioNuevo guarda un comercio aprendido en el catálogo
+func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL string, requiereCredencial bool, usuario, contrasena, camposFormulario string) error {
+	comercio := &domain.Comercio{
+		Nombre:             nombre,
+		PortalURL:          portalURL,
+		RequiereCredencial: requiereCredencial,
+		Usuario:            usuario,
+		Contrasena:         contrasena,
+		CamposFormulario:   camposFormulario,
+		AprendidoEn:        time.Now().Format("2006-01-02"),
+	}
+	return s.comercioRepo.GuardarComercio(comercio)
+}
+
 // validarDatos verifica que los datos extraídos del ticket sean mínimamente válidos
-func (s *FacturacionService) validarDatos(datos map[string]interface{}) bool {
-	_, okRFC := datos["rfc_receptor"]
-	_, okMonto := datos["monto"]
-	_, okFecha := datos["fecha"]
-	return okRFC && okMonto && okFecha
+// Retorna true si hay datos válidos, junto con la lista de campos faltantes
+func (s *FacturacionService) validarDatos(datos map[string]interface{}) (bool, []string) {
+	var faltantes []string
+	if _, ok := datos["rfc_receptor"]; !ok || datos["rfc_receptor"] == "" {
+		faltantes = append(faltantes, "RFC del receptor")
+	}
+	if _, ok := datos["nombre_receptor"]; !ok || datos["nombre_receptor"] == "" {
+		faltantes = append(faltantes, "Nombre del receptor")
+	}
+	if _, ok := datos["monto"]; !ok {
+		faltantes = append(faltantes, "Monto")
+	}
+	if _, ok := datos["fecha"]; !ok {
+		faltantes = append(faltantes, "Fecha")
+	}
+	if _, ok := datos["comercio"]; !ok || datos["comercio"] == "" {
+		faltantes = append(faltantes, "Nombre del comercio")
+	}
+	return len(faltantes) == 0, faltantes
 }
 
 // procesarNavegacion ejecuta la navegación del portal con Playwright y reintentos
