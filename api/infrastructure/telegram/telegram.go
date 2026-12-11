@@ -801,6 +801,19 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 		return
 	}
 
+	// Detectar saludos, agradecimientos, despedidas y preguntas personales
+	respuestaPersonal := b.generarRespuestaPersonal(texto)
+	if respuestaPersonal != "" {
+		// Si es un saludo o pregunta de ayuda, mostrar menú después de la respuesta personal
+		if b.esPreguntaDeAyuda(texto) {
+			b.EnviarMensaje(chatID, respuestaPersonal)
+			b.enviarMenuPrincipal(chatID)
+		} else {
+			b.EnviarMensaje(chatID, respuestaPersonal)
+		}
+		return
+	}
+
 	// Intentar parsear como datos fiscales (formato legacy: RFC|Nombre|Régimen|CP|Correo)
 	if strings.Contains(texto, "|") {
 		partes := strings.Split(texto, "|")
@@ -829,6 +842,55 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 
 	// Si no es formato de datos fiscales, mostrar menú principal
 	b.enviarMenuPrincipal(chatID)
+}
+
+// esPreguntaDeAyuda detecta si el usuario pregunta qué puede hacer el bot
+func (b *Bot) esPreguntaDeAyuda(texto string) bool {
+	textoLower := strings.ToLower(texto)
+	palabrasClave := []string{"ayuda", "ayudar", "que puedes", "qué puedes", "que haces", "qué haces", "funciones", "qué hacer", "que hacer", "menu", "menú", "opciones", "start", "iniciar", "hola", "buenos", "buenas", "saludo"}
+	for _, palabra := range palabrasClave {
+		if strings.Contains(textoLower, palabra) {
+			return true
+		}
+	}
+	return false
+}
+
+// generarRespuestaPersonal devuelve una respuesta natural y formal según el mensaje del usuario
+func (b *Bot) generarRespuestaPersonal(texto string) string {
+	textoLower := strings.ToLower(strings.TrimSpace(texto))
+
+	// Saludos
+	if strings.Contains(textoLower, "hola") || strings.Contains(textoLower, "buenos") || strings.Contains(textoLower, "buenas") || strings.Contains(textoLower, "saludo") {
+		return "¡Hola! Es un gusto saludarle. Soy el Asistente de Facturación CFDI, diseñado para ayudarle a emitir sus facturas electrónicas de forma sencilla y autónoma a partir de sus tickets de compra."
+	}
+
+	// Agradecimientos
+	if strings.Contains(textoLower, "gracias") || strings.Contains(textoLower, "thank") || strings.Contains(textoLower, "agradezco") {
+		return "Le agradezco su amabilidad. Quedo a su disposición para cualquier otra gestión de facturación que requiera."
+	}
+
+	// Despedidas
+	if strings.Contains(textoLower, "adios") || strings.Contains(textoLower, "adiós") || strings.Contains(textoLower, "hasta luego") || strings.Contains(textoLower, "nos vemos") || strings.Contains(textoLower, "chao") {
+		return "Que tenga un excelente día. Quedo atento cuando necesite facturar nuevamente."
+	}
+
+	// Preguntas sobre qué hace el bot / ayuda
+	if b.esPreguntaDeAyuda(texto) {
+		return "Con gusto le explico. Soy un asistente especializado en facturación CFDI (México). Puedo ayudarle a:\n\n1. Configurar sus datos fiscales (RFC, nombre, régimen, código postal).\n2. Facturar tickets y facturas de forma autónoma navegando los portales de los comercios.\n3. Descargar y organizar sus XML y PDF en Google Drive.\n4. Registrar cada factura en Google Sheets.\n5. Enviar solicitudes de factura por correo electrónico cuando el comercio no tiene portal.\n6. Enviarle un reporte ejecutivo diario de sus facturas.\n\nSeleccione una opción del menú para comenzar."
+	}
+
+	// Preguntas sobre el nombre/identidad del bot
+	if strings.Contains(textoLower, "quien eres") || strings.Contains(textoLower, "quién eres") || strings.Contains(textoLower, "como te llamas") || strings.Contains(textoLower, "cómo te llamas") || strings.Contains(textoLower, "que eres") || strings.Contains(textoLower, "qué eres") {
+		return "Soy el Asistente de Facturación CFDI, un agente especializado en la emisión de facturas electrónicas mexicanas a partir de tickets de compra. Mi propósito es simplificar su proceso de facturación para que no tenga que navegar manualmente por los portales de cada comercio."
+	}
+
+	// Preguntas sobre precio/costo
+	if strings.Contains(textoLower, "cuesta") || strings.Contains(textoLower, "precio") || strings.Contains(textoLower, "costo") || strings.Contains(textoLower, "gratis") || strings.Contains(textoLower, "pagar") {
+		return "El sistema está diseñado para operar con costo mínimo, utilizando modelos de lenguaje locales para la mayoría de las tareas y reservando modelos de frontera solo cuando es estrictamente necesario. Quedo a su disposición para configurarlo según sus necesidades."
+	}
+
+	return ""
 }
 
 // procesarRFC guarda el RFC y pide el nombre
