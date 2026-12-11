@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 
+	"asistente-facturacion/api/infrastructure/llm"
 	"asistente-facturacion/api/infrastructure/playwright"
 	"asistente-facturacion/api/infrastructure/smtp"
 	"asistente-facturacion/api/infrastructure/sqlite"
@@ -54,14 +55,23 @@ func main() {
 
 	pwSvc := playwright.NewService(true, getEnv("CHROME_PATH", "/usr/bin/chromium-browser"))
 
+	llmSvc := llm.NewService(
+		getEnv("LLM_PRIMARIO_URL", "http://localhost:11434"),
+		getEnv("LLM_PRIMARIO_MODEL", "llama3.2:3b"),
+		getEnv("LLM_FRONTERA_URL", "https://generativelanguage.googleapis.com/v1"),
+		getEnv("LLM_FRONTERA_MODEL", "gemini-1.5-flash"),
+		getEnv("LLM_FRONTERA_API_KEY", ""),
+		getEnvBool("LLM_FRONTERA_SOLO_SI_ESTRICTAMENTE_NECESARIO", true),
+	)
+
 	// 4. Inicializar servicios del dominio (casos de uso) con sus dependencias
 	facturacionSvc := services.NewFacturacionService(
 		repo, repo, repo,
-		tgBot, driveSvc, sheetsSvc, smtpSvc, pwSvc, nil, // LLM se inyecta después
+		tgBot, driveSvc, sheetsSvc, smtpSvc, pwSvc, llmSvc,
 	)
 
 	onboardingSvc := services.NewOnboardingService(
-		repo, tgBot, driveSvc, sheetsSvc, nil, // LLM se inyecta después
+		repo, tgBot, driveSvc, sheetsSvc, llmSvc,
 	)
 
 	// 5. Conectar los servicios al bot de Telegram
@@ -92,6 +102,13 @@ func getEnvInt(key string, defaultValue int) int {
 		if v, err := strconv.Atoi(val); err == nil {
 			return v
 		}
+	}
+	return defaultValue
+}
+
+func getEnvBool(key string, defaultValue bool) bool {
+	if val, ok := os.LookupEnv(key); ok {
+		return val == "true" || val == "1"
 	}
 	return defaultValue
 }
