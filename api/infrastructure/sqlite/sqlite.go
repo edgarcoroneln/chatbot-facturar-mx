@@ -89,6 +89,16 @@ func crearTablas(db *sql.DB) error {
 // --- FacturaRepository ---
 
 func (r *Repository) GuardarFactura(f *domain.Factura) error {
+	if f.ID > 0 {
+		_, err := r.db.Exec(
+			`UPDATE facturas SET comercio = ?, rfc_receptor = ?, nombre_receptor = ?, monto = ?, fecha = ?, estado = ?, link_drive_xml = ?, link_drive_pdf = ?, fecha_creacion = ?, fecha_actualiza = ?, reintentos = ?, requiere_correo = ?, correo_comercio = ?, notas = ?
+			 WHERE id = ?`,
+			f.Comercio, f.RFCReceptor, f.NombreReceptor, f.Monto, f.Fecha.Format("2006-01-02"), f.Estado,
+			f.LinkDriveXML, f.LinkDrivePDF, f.FechaCreacion.Format("2006-01-02"), f.FechaActualiza.Format("2006-01-02"),
+			f.Reintentos, boolToInt(f.RequiereCorreo), f.CorreoComercio, f.Notas, f.ID,
+		)
+		return err
+	}
 	result, err := r.db.Exec(
 		`INSERT INTO facturas (comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml, link_drive_pdf, fecha_creacion, fecha_actualiza, reintentos, requiere_correo, correo_comercio, notas)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

@@ -21,6 +21,10 @@ secrets/
 *.key
 *.pem
 
+# Logs
+bot.log
+*.log
+
 # macOS
 .DS_Store
 

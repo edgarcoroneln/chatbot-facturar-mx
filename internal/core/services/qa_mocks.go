@@ -1,0 +1,522 @@
+package services
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"asistente-facturacion/internal/core/domain"
+	"asistente-facturacion/internal/core/ports"
+)
+
+// ============================================================================
+// MOCKS PARA REPOSITORIOS
+// ============================================================================
+
+// MockFacturaRepository implementa FacturaRepository en memoria para tests
+type MockFacturaRepository struct {
+	mu            sync.Mutex
+	facturas      map[int64]*domain.Factura
+	nextID        int64
+	guardarCalled int
+	obtenerCalled int
+	listarCalled  int
+	actualizarOK  bool
+	listarErr     error
+	guardarErr    error
+}
+
+func NewMockFacturaRepository() *MockFacturaRepository {
+	return &MockFacturaRepository{
+		facturas:  make(map[int64]*domain.Factura),
+		nextID:    1,
+		actualizarOK: true,
+	}
+}
+
+func (m *MockFacturaRepository) GuardarFactura(f *domain.Factura) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardarCalled++
+	if m.guardarErr != nil {
+		return m.guardarErr
+	}
+	if f.ID > 0 && m.facturas[f.ID] != nil {
+		// UPDATE existente (simula SQLite UPDATE por ID)
+		m.facturas[f.ID] = f
+		return nil
+	}
+	f.ID = m.nextID
+	m.nextID++
+	m.facturas[f.ID] = f
+	return nil
+}
+
+func (m *MockFacturaRepository) ObtenerFacturaPorID(id int64) (*domain.Factura, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.obtenerCalled++
+	f, ok := m.facturas[id]
+	if !ok {
+		return nil, fmt.Errorf("factura %d no encontrada", id)
+	}
+	return f, nil
+}
+
+func (m *MockFacturaRepository) ListarFacturasPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listarCalled++
+	if m.listarErr != nil {
+		return nil, m.listarErr
+	}
+	var result []*domain.Factura
+	for _, f := range m.facturas {
+		if f.Estado == estado {
+			result = append(result, f)
+		}
+	}
+	return result, nil
+}
+
+func (m *MockFacturaRepository) ListarNuevasDelDia(fecha time.Time) ([]*domain.Factura, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.listarErr != nil {
+		return nil, m.listarErr
+	}
+	fechaStr := fecha.Format("2006-01-02")
+	var result []*domain.Factura
+	for _, f := range m.facturas {
+		if f.FechaCreacion.Format("2006-01-02") == fechaStr {
+			result = append(result, f)
+		}
+	}
+	return result, nil
+}
+
+func (m *MockFacturaRepository) ActualizarEstadoFactura(id int64, estado domain.EstadoFactura) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.actualizarOK {
+		return fmt.Errorf("error actualizando estado")
+	}
+	if f, ok := m.facturas[id]; ok {
+		f.Estado = estado
+		f.FechaActualiza = time.Now()
+	}
+	return nil
+}
+
+func (m *MockFacturaRepository) ActualizarReintentos(id int64, reintentos int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f, ok := m.facturas[id]; ok {
+		f.Reintentos = reintentos
+	}
+	return nil
+}
+
+func (m *MockFacturaRepository) Cerrar() error { return nil }
+
+// MockComercioRepository implementa ComercioRepository en memoria para tests
+type MockComercioRepository struct {
+	mu             sync.Mutex
+	comercios      map[string]*domain.Comercio
+	nextID         int64
+	guardarCalled  int
+	obtenerCalled  int
+	listarCalled   int
+	guardarErr     error
+	obtenerErr     error
+	obtenerNotFound bool
+}
+
+func NewMockComercioRepository() *MockComercioRepository {
+	return &MockComercioRepository{
+		comercios: make(map[string]*domain.Comercio),
+		nextID:    1,
+	}
+}
+
+func (m *MockComercioRepository) GuardarComercio(c *domain.Comercio) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardarCalled++
+	if m.guardarErr != nil {
+		return m.guardarErr
+	}
+	c.ID = m.nextID
+	m.nextID++
+	m.comercios[c.Nombre] = c
+	return nil
+}
+
+func (m *MockComercioRepository) ObtenerComercioPorNombre(nombre string) (*domain.Comercio, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.obtenerCalled++
+	if m.obtenerErr != nil {
+		return nil, m.obtenerErr
+	}
+	if m.obtenerNotFound {
+		return nil, fmt.Errorf("comercio %s no encontrado", nombre)
+	}
+	c, ok := m.comercios[nombre]
+	if !ok {
+		return nil, fmt.Errorf("comercio %s no encontrado", nombre)
+	}
+	return c, nil
+}
+
+func (m *MockComercioRepository) ListarComercios() ([]*domain.Comercio, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listarCalled++
+	var result []*domain.Comercio
+	for _, c := range m.comercios {
+		result = append(result, c)
+	}
+	return result, nil
+}
+
+// MockUsuarioEmisorRepository implementa UsuarioEmisorRepository en memoria para tests
+type MockUsuarioEmisorRepository struct {
+	mu             sync.Mutex
+	usuario        *domain.UsuarioEmisor
+	existe         bool
+	guardarCalled  int
+	obtenerCalled  int
+	existeCalled   int
+	guardarErr     error
+	obtenerErr     error
+}
+
+func NewMockUsuarioEmisorRepository() *MockUsuarioEmisorRepository {
+	return &MockUsuarioEmisorRepository{
+		existe: false,
+	}
+}
+
+func (m *MockUsuarioEmisorRepository) GuardarUsuarioEmisor(u *domain.UsuarioEmisor) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardarCalled++
+	if m.guardarErr != nil {
+		return m.guardarErr
+	}
+	m.usuario = u
+	m.existe = true
+	return nil
+}
+
+func (m *MockUsuarioEmisorRepository) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.obtenerCalled++
+	if m.obtenerErr != nil {
+		return nil, m.obtenerErr
+	}
+	if m.usuario == nil {
+		return &domain.UsuarioEmisor{Configurado: false}, nil
+	}
+	return m.usuario, nil
+}
+
+func (m *MockUsuarioEmisorRepository) ExisteUsuarioEmisor() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.existeCalled++
+	return m.existe
+}
+
+// ============================================================================
+// MOCKS PARA SERVICIOS EXTERNOS
+// ============================================================================
+
+// MockTelegramService implementa TelegramService para tests
+type MockTelegramService struct {
+	mu                sync.Mutex
+	mensajesEnviados  []struct{ chatID int64; texto string }
+	documentosEnviados []struct{ chatID int64; nombre string; contenido []byte }
+	pollingCalled     bool
+	webhookCalled     bool
+	enviarErr         error
+	serviciosSet      bool
+}
+
+func NewMockTelegramService() *MockTelegramService {
+	return &MockTelegramService{}
+}
+
+func (m *MockTelegramService) EnviarMensaje(chatID int64, texto string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.enviarErr != nil {
+		return m.enviarErr
+	}
+	m.mensajesEnviados = append(m.mensajesEnviados, struct{ chatID int64; texto string }{chatID, texto})
+	return nil
+}
+
+func (m *MockTelegramService) EnviarDocumento(chatID int64, archivo []byte, nombreArchivo string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.documentosEnviados = append(m.documentosEnviados, struct{ chatID int64; nombre string; contenido []byte }{chatID, nombreArchivo, archivo})
+	return nil
+}
+
+func (m *MockTelegramService) IniciarPolling() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pollingCalled = true
+	return nil
+}
+
+func (m *MockTelegramService) IniciarWebhook(url string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.webhookCalled = true
+	return nil
+}
+
+func (m *MockTelegramService) SetServicios(facturacionSvc, onboardingSvc interface{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.serviciosSet = true
+}
+
+func (m *MockTelegramService) ObtenerMensajesEnviados() []struct{ chatID int64; texto string } {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]struct{ chatID int64; texto string }{}, m.mensajesEnviados...)
+}
+
+func (m *MockTelegramService) ContarMensajes() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.mensajesEnviados)
+}
+
+// MockDriveService implementa DriveService para tests
+type MockDriveService struct {
+	mu             sync.Mutex
+	archivosSubidos []struct{ nombre string; contenido []byte; carpetaID string }
+	carpetasCreadas []struct{ nombre string; padreID string }
+	autenticado    bool
+	subirErr       error
+	crearCarpetaErr error
+}
+
+func NewMockDriveService(autenticado bool) *MockDriveService {
+	return &MockDriveService{autenticado: autenticado}
+}
+
+func (m *MockDriveService) SubirArchivo(nombreArchivo string, contenido []byte, carpetaID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.subirErr != nil {
+		return "", m.subirErr
+	}
+	if !m.autenticado {
+		return "", fmt.Errorf("no autenticado")
+	}
+	m.archivosSubidos = append(m.archivosSubidos, struct{ nombre string; contenido []byte; carpetaID string }{nombreArchivo, contenido, carpetaID})
+	return fmt.Sprintf("https://drive.google.com/file/d/%s/view", nombreArchivo), nil
+}
+
+func (m *MockDriveService) CrearCarpeta(nombre string, carpetaPadreID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.crearCarpetaErr != nil {
+		return "", m.crearCarpetaErr
+	}
+	if !m.autenticado {
+		return "", fmt.Errorf("no autenticado")
+	}
+	m.carpetasCreadas = append(m.carpetasCreadas, struct{ nombre string; padreID string }{nombre, carpetaPadreID})
+	return "folder_" + nombre, nil
+}
+
+// MockSheetsService implementa SheetsService para tests
+type MockSheetsService struct {
+	mu             sync.Mutex
+	filasRegistradas [][]interface{}
+	columnas       []string
+	autenticado    bool
+	registrarErr   error
+}
+
+func NewMockSheetsService(autenticado bool) *MockSheetsService {
+	return &MockSheetsService{autenticado: autenticado}
+}
+
+func (m *MockSheetsService) RegistrarFila(fila []interface{}) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.registrarErr != nil {
+		return m.registrarErr
+	}
+	if !m.autenticado {
+		return fmt.Errorf("no autenticado")
+	}
+	m.filasRegistradas = append(m.filasRegistradas, fila)
+	return nil
+}
+
+func (m *MockSheetsService) ExisteHoja() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.autenticado
+}
+
+// MockCorreoService implementa CorreoService para tests
+type MockCorreoService struct {
+	mu              sync.Mutex
+	correosEnviados []struct{ destinatario string; asunto string; cuerpo string; adjuntos []ports.Adjunto }
+	solicitudesEnviadas []struct{ destinatario string; comercio string; rfcEmisor string; nombreEmisor string; monto float64; fecha string }
+	enviarErr       error
+	solicitudErr    error
+}
+
+func NewMockCorreoService() *MockCorreoService {
+	return &MockCorreoService{}
+}
+
+func (m *MockCorreoService) Enviar(destinatario string, asunto string, cuerpo string, adjuntos []ports.Adjunto) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.enviarErr != nil {
+		return m.enviarErr
+	}
+	m.correosEnviados = append(m.correosEnviados, struct{ destinatario string; asunto string; cuerpo string; adjuntos []ports.Adjunto }{destinatario, asunto, cuerpo, adjuntos})
+	return nil
+}
+
+func (m *MockCorreoService) EnviarSolicitudFactura(destinatario string, comercio string, rfcEmisor string, nombreEmisor string, monto float64, fecha string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.solicitudErr != nil {
+		return m.solicitudErr
+	}
+	m.solicitudesEnviadas = append(m.solicitudesEnviadas, struct{ destinatario string; comercio string; rfcEmisor string; nombreEmisor string; monto float64; fecha string }{destinatario, comercio, rfcEmisor, nombreEmisor, monto, fecha})
+	return nil
+}
+
+// MockPlaywrightService implementa PlaywrightService para tests
+type MockPlaywrightService struct {
+	mu             sync.Mutex
+	navegaciones   []struct{ url string; campos map[string]string }
+	resultadoXML   []byte
+	resultadoPDF   []byte
+	navegacionErr  error
+	iniciado       bool
+	cerrado        bool
+}
+
+func NewMockPlaywrightService() *MockPlaywrightService {
+	return &MockPlaywrightService{}
+}
+
+func (m *MockPlaywrightService) NavegarPortal(url string, campos map[string]string) ([]byte, []byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.navegaciones = append(m.navegaciones, struct{ url string; campos map[string]string }{url, campos})
+	if m.navegacionErr != nil {
+		return nil, nil, m.navegacionErr
+	}
+	return m.resultadoXML, m.resultadoPDF, nil
+}
+
+func (m *MockPlaywrightService) Iniciar() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.iniciado = true
+	return nil
+}
+
+func (m *MockPlaywrightService) Cerrar() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cerrado = true
+	return nil
+}
+
+func (m *MockPlaywrightService) SetResultado(xml []byte, pdf []byte, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resultadoXML = xml
+	m.resultadoPDF = pdf
+	m.navegacionErr = err
+}
+
+// MockLLMService implementa LLMService para tests
+type MockLLMService struct {
+	mu                sync.Mutex
+	datosTicket       map[string]interface{}
+	datosCarta        map[string]interface{}
+	clasificacion     map[string]interface{}
+	extraerErr        error
+	clasificarErr     error
+	extraerCalled     int
+}
+
+func NewMockLLMService() *MockLLMService {
+	return &MockLLMService{
+		datosTicket: map[string]interface{}{
+			"comercio":         "Tienda Prueba",
+			"rfc_receptor":     "XEXX010101000",
+			"nombre_receptor":  "Juan Perez",
+			"monto":            150.75,
+			"fecha":            "2026-12-10",
+			"productos":        []interface{}{"Producto A", "Producto B"},
+			"requiere_correo":  false,
+			"correo_comercio":  "",
+		},
+		datosCarta: map[string]interface{}{
+			"rfc":             "XEXX010101000",
+			"nombre":          "Juan Perez",
+			"regimen_fiscal":  "601",
+			"codigo_postal":   "06500",
+			"fecha_alta":      "2020-01-01",
+		},
+		clasificacion: map[string]interface{}{
+			"tipo":       "ticket",
+			"confianza":  0.95,
+		},
+	}
+}
+
+func (m *MockLLMService) ExtraerDatosTicket(imagen []byte) (map[string]interface{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extraerCalled++
+	if m.extraerErr != nil {
+		return nil, m.extraerErr
+	}
+	return m.datosTicket, nil
+}
+
+func (m *MockLLMService) ExtraerDatosCartaSituacion(pdf []byte) (map[string]interface{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.datosCarta, nil
+}
+
+func (m *MockLLMService) ClasificarTicket(imagen []byte) (map[string]interface{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.clasificacion, nil
+}
+
+func (m *MockLLMService) SetDatosTicket(datos map[string]interface{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.datosTicket = datos
+}
+
+func (m *MockLLMService) SetExtraerErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extraerErr = err
+}

@@ -26,6 +26,7 @@ type SheetsService interface {
 // CorreoService define el contrato para enviar correo electrónico (comercios sin portal)
 type CorreoService interface {
 	Enviar(destinatario string, asunto string, cuerpo string, adjuntos []Adjunto) error
+	EnviarSolicitudFactura(destinatario string, comercio string, rfcEmisor string, nombreEmisor string, monto float64, fecha string) error
 }
 
 // Adjunto representa un archivo adjunto para correo

@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -211,7 +212,65 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 
 // formatMonto formatea un monto para mostrar al usuario
 func formatMonto(m float64) string {
-	return "0.00" // placeholder simple
+	return fmt.Sprintf("%.2f", m)
+}
+
+// EnviarSolicitudCorreo implementa HU-09: envía correo solicitando factura a comercio sin portal
+func (s *FacturacionService) EnviarSolicitudCorreo(chatID int64, comercio string, correoComercio string, rfcEmisor string, nombreEmisor string, monto float64, fecha string) error {
+	if correoComercio == "" {
+		return fmt.Errorf("comercio %s no tiene correo configurado para solicitud de factura", comercio)
+	}
+
+	err := s.correo.EnviarSolicitudFactura(correoComercio, comercio, rfcEmisor, nombreEmisor, monto, fecha)
+	if err != nil {
+		s.telegram.EnviarMensaje(chatID, fmt.Sprintf("❌ Error enviando solicitud de factura por correo a %s: %v", comercio, err))
+		return err
+	}
+
+	s.telegram.EnviarMensaje(chatID, fmt.Sprintf("📧 Solicitud de factura enviada por correo a %s (%s). Quedamos a la espera de la respuesta con XML y PDF.", comercio, correoComercio))
+	return nil
+}
+
+// GenerarReporteDiario implementa HU-14: genera reporte ejecutivo de facturas del día
+func (s *FacturacionService) GenerarReporteDiario(chatID int64, fecha time.Time) (string, error) {
+	facturas, err := s.facturaRepo.ListarNuevasDelDia(fecha)
+	if err != nil {
+		return "", fmt.Errorf("error obteniendo facturas del día: %v", err)
+	}
+
+	if len(facturas) == 0 {
+		return "No hay facturas nuevas para reportar hoy.", nil
+	}
+
+	var reporte strings.Builder
+	reporte.WriteString(fmt.Sprintf("📊 *Reporte Ejecutivo Diario - %s*\n\n", fecha.Format("02/01/2006")))
+
+	completadas := 0
+	pendientes := 0
+	fallidas := 0
+	var totalMonto float64
+
+	for _, f := range facturas {
+		reporte.WriteString(fmt.Sprintf("• %s - %s - $%.2f - %s\n", f.Comercio, f.RFCReceptor, f.Monto, f.Estado))
+		totalMonto += f.Monto
+		switch f.Estado {
+		case domain.EstadoCompletada:
+			completadas++
+		case domain.EstadoPendiente:
+			pendientes++
+		case domain.EstadoFallida:
+			fallidas++
+		}
+	}
+
+	reporte.WriteString(fmt.Sprintf("\nResumen:\n✅ Completadas: %d\n⏳ Pendientes: %d\n❌ Fallidas: %d\n💰 Total: $%.2f\n", completadas, pendientes, fallidas, totalMonto))
+
+	// Enviar por Telegram
+	if err := s.telegram.EnviarMensaje(chatID, reporte.String()); err != nil {
+		return reporte.String(), fmt.Errorf("reporte generado pero error enviando por Telegram: %v", err)
+	}
+
+	return reporte.String(), nil
 }
 
 // ListarFacturasPorEstado delega al repositorio

@@ -53,13 +53,15 @@ func main() {
 		getEnv("SMTP_PASS", ""),
 	)
 
-	pwSvc := playwright.NewService(true, getEnv("CHROME_PATH", "/usr/bin/chromium-browser"))
+	pwSvc := playwright.NewService(true, getEnv("PLAYWRIGHT_BROWSERS_PATH", ""))
 
-	// Iniciar Playwright/Chromium antes de usar el navegador
+	// Iniciar Playwright/Chromium antes de usar el navegador (opcional: no bloquea el arranque)
 	if err := pwSvc.Iniciar(); err != nil {
-		log.Fatalf("No se pudo iniciar Playwright: %v", err)
+		log.Printf("Advertencia: Playwright/Chromium no disponible: %v", err)
+		log.Println("El sistema funcionará sin navegación autónoma de portales")
+	} else {
+		defer pwSvc.Cerrar()
 	}
-	defer pwSvc.Cerrar()
 
 	llmSvc := llm.NewService(
 		getEnv("LLM_PRIMARIO_URL", "http://localhost:11434"),

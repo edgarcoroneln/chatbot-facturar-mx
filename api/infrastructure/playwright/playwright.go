@@ -28,14 +28,17 @@ func NewService(headless bool, chromePath string) *Service {
 
 // Iniciar lanza Playwright y Chromium
 func (s *Service) Iniciar() error {
+	// PLAYWRIGHT_BROWSERS_PATH debe leerse ANTES de playwright.Run()
+	if s.chromePath != "" {
+		if err := os.Setenv("PLAYWRIGHT_BROWSERS_PATH", s.chromePath); err != nil {
+			return fmt.Errorf("no se pudo configurar PLAYWRIGHT_BROWSERS_PATH: %v", err)
+		}
+	}
+
 	var err error
 	s.playwright, err = playwright.Run()
 	if err != nil {
 		return fmt.Errorf("no se pudo iniciar Playwright: %v", err)
-	}
-
-	if s.chromePath != "" {
-		os.Setenv("PLAYWRIGHT_BROWSERS_PATH", s.chromePath)
 	}
 
 	launchOpts := playwright.BrowserTypeLaunchOptions{
@@ -182,11 +185,12 @@ func (s *Service) NavegarPortal(url string, campos map[string]string) (xml []byt
 
 // descargarArchivo descarga un archivo desde una URL usando el contexto de la página
 func descargarArchivo(pagina playwright.Page, url string) ([]byte, error) {
-	resultado, err := pagina.Evaluate(fmt.Sprintf(`async (url) => {
+	const script = `async (url) => {
 		const respuesta = await fetch(url);
 		const buffer = await respuesta.arrayBuffer();
 		return Array.from(new Uint8Array(buffer));
-	}`, url), nil)
+	}`
+	resultado, err := pagina.Evaluate(script, url)
 	if err != nil {
 		return nil, err
 	}
