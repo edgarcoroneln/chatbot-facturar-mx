@@ -126,3 +126,8 @@ func (s *OnboardingService) ConfigurarSheets(sheetsID string) error {
 	return nil
 }
 
+// ObtenerUsuarioEmisor delega al repositorio
+func (s *OnboardingService) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
+	return s.usuarioRepo.ObtenerUsuarioEmisor()
+}
+

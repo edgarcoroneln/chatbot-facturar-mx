@@ -213,3 +213,13 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 func formatMonto(m float64) string {
 	return "0.00" // placeholder simple
 }
+
+// ListarFacturasPorEstado delega al repositorio
+func (s *FacturacionService) ListarFacturasPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
+	return s.facturaRepo.ListarFacturasPorEstado(estado)
+}
+
+// ListarComercios delega al repositorio
+func (s *FacturacionService) ListarComercios() ([]*domain.Comercio, error) {
+	return s.comercioRepo.ListarComercios()
+}

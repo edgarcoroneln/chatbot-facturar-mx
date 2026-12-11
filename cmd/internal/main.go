@@ -5,13 +5,13 @@ import (
 	"os"
 	"strconv"
 
+	"asistente-facturacion/api/infrastructure/googledrive"
+	"asistente-facturacion/api/infrastructure/googlesheets"
 	"asistente-facturacion/api/infrastructure/llm"
 	"asistente-facturacion/api/infrastructure/playwright"
 	"asistente-facturacion/api/infrastructure/smtp"
 	"asistente-facturacion/api/infrastructure/sqlite"
 	"asistente-facturacion/api/infrastructure/telegram"
-	"asistente-facturacion/api/infrastructure/googledrive"
-	"asistente-facturacion/api/infrastructure/googlesheets"
 
 	"asistente-facturacion/internal/core/services"
 )
@@ -27,7 +27,7 @@ func main() {
 	sheetsID := getEnv("GOOGLE_SHEETS_ID", "")
 
 	if botToken == "" {
-		log.Fatal("TELEGRAM_BOT_TOKEN no está configurado")
+		log.Fatal("TELEGRAM_BOT_TOKEN no está configurado. Configúralo en .env")
 	}
 
 	// 2. Inicializar repositorio SQLite (adaptador de persistencia)
