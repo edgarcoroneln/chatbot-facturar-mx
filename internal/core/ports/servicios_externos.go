@@ -1,7 +1,6 @@
 package ports
 
 import (
-	"asistente-facturacion/internal/core/domain"
 )
 
 // TelegramService define el contrato para enviar/recibir por Telegram

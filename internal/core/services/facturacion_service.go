@@ -11,16 +11,16 @@ import (
 
 // FacturacionService implementa el caso de uso de facturación CFDI
 type FacturacionService struct {
-	facturaRepo    ports.FacturaRepository
-	comercioRepo   ports.ComercioRepository
-	usuarioRepo    ports.UsuarioEmisorRepository
-	telegram       ports.TelegramService
-	drive          ports.DriveService
-	sheets         ports.SheetsService
-	correo         ports.CorreoService
-	playwright     ports.PlaywrightService
-	llm            ports.LLMService
-	usuarioEmisor  *domain.UsuarioEmisor
+	facturaRepo   ports.FacturaRepository
+	comercioRepo  ports.ComercioRepository
+	usuarioRepo   ports.UsuarioEmisorRepository
+	telegram      ports.TelegramService
+	drive         ports.DriveService
+	sheets        ports.SheetsService
+	correo        ports.CorreoService
+	playwright    ports.PlaywrightService
+	llm           ports.LLMService
+	usuarioEmisor *domain.UsuarioEmisor
 }
 
 // NewFacturacionService crea una instancia del servicio de facturación
@@ -36,22 +36,22 @@ func NewFacturacionService(
 	llm ports.LLMService,
 ) *FacturacionService {
 	return &FacturacionService{
-		facturaRepo:   facturaRepo,
-		comercioRepo:  comercioRepo,
-		usuarioRepo:   usuarioRepo,
-		telegram:      tg,
-		drive:         drive,
-		sheets:        sheets,
-		correo:        correo,
-		playwright:    playwright,
-		llm:           llm,
+		facturaRepo:  facturaRepo,
+		comercioRepo: comercioRepo,
+		usuarioRepo:  usuarioRepo,
+		telegram:     tg,
+		drive:        drive,
+		sheets:       sheets,
+		correo:       correo,
+		playwright:   playwright,
+		llm:          llm,
 	}
 }
 
 // ProcesarTicket ejecuta el flujo completo desde la recepción de un ticket
 func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 	// 1. Verificar que el usuario emisor esté configurado
-	usuario, err := s.usuarioRepo.Obtener()
+	usuario, err := s.usuarioRepo.ObtenerUsuarioEmisor()
 	if err != nil || !usuario.Configurado {
 		s.telegram.EnviarMensaje(chatID, "⚠️ Primero completa la configuración inicial: datos fiscales, Google Drive y Google Sheets.")
 		return errors.New("usuario emisor no configurado")
@@ -85,13 +85,13 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		FechaActualiza: time.Now(),
 	}
 
-	if err := s.facturaRepo.Guardar(factura); err != nil {
+	if err := s.facturaRepo.GuardarFactura(factura); err != nil {
 		log.Printf("Error guardando factura: %v", err)
 		return err
 	}
 
 	// 5. Consultar catálogo de comercios
-	comercio, err := s.comercioRepo.ObtenerPorNombre(factura.Comercio)
+	comercio, err := s.comercioRepo.ObtenerComercioPorNombre(factura.Comercio)
 	if err != nil {
 		// Comercio nuevo: solicitar portal al usuario
 		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. ¿Cuál es el portal de facturación?")
@@ -132,7 +132,7 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 
 	// Falló tras 2 reintentos: notificar al usuario
 	s.telegram.EnviarMensaje(chatID, "❌ No se pudo facturar tras 2 intentos. Revisa manualmente el portal del comercio.")
-	s.facturaRepo.ActualizarEstado(factura.ID, domain.EstadoFallida)
+	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoFallida)
 	return errors.New("fallo tras 2 reintentos")
 }
 
@@ -166,7 +166,7 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 	}
 
 	// Actualizar estado en SQLite
-	s.facturaRepo.ActualizarEstado(factura.ID, domain.EstadoCompletada)
+	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoCompletada)
 
 	// Notificar al usuario por Telegram
 	s.telegram.EnviarMensaje(chatID, "✅ Factura CFDI generada correctamente: "+factura.Comercio+" - $"+formatMonto(factura.Monto))
@@ -175,5 +175,5 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 
 // formatMonto formatea un monto para mostrar al usuario
 func formatMonto(m float64) string {
-	return string(rune('0' + int(m))) // placeholder simple
+	return "0.00" // placeholder simple
 }

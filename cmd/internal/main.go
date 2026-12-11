@@ -34,7 +34,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Error inicializando SQLite: %v", err)
 	}
-	defer repo.Close()
+	defer repo.Cerrar()
 
 	// 3. Inicializar adaptadores de infraestructura
 	tgBot, err := telegram.NewBot(botToken, botMode)
@@ -58,7 +58,6 @@ func main() {
 	facturacionSvc := services.NewFacturacionService(
 		repo, repo, repo,
 		tgBot, driveSvc, sheetsSvc, smtpSvc, pwSvc, nil, // LLM se inyecta después
-		repo,
 	)
 
 	onboardingSvc := services.NewOnboardingService(
@@ -72,10 +71,10 @@ func main() {
 	switch botMode {
 	case "webhook":
 		log.Println("Modo webhook activado")
-		tgBot.StartWebhook()
+		tgBot.IniciarWebhook("") // URL se configura en producción
 	case "polling":
 		log.Println("Modo polling activado (local)")
-		tgBot.StartPolling()
+		tgBot.IniciarPolling()
 	default:
 		log.Fatalf("Modo de Telegram no válido: %s", botMode)
 	}

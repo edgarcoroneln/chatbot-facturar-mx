@@ -2,8 +2,6 @@ package googlesheets
 
 import (
 	"log"
-
-	"asistente-facturacion/internal/core/ports"
 )
 
 // Service implementa SheetsService usando Google Sheets API

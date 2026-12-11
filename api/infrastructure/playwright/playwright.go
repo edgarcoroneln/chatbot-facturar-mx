@@ -2,8 +2,6 @@ package playwright
 
 import (
 	"log"
-
-	"asistente-facturacion/internal/core/ports"
 )
 
 // Service implementa PlaywrightService para navegación autónoma

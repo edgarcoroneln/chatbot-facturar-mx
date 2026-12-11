@@ -8,7 +8,6 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 
 	"asistente-facturacion/internal/core/domain"
-	"asistente-facturacion/internal/core/ports"
 )
 
 // Repository implementa todos los repositorios usando SQLite
@@ -31,8 +30,8 @@ func NewRepository(path string) (*Repository, error) {
 	return &Repository{db: db}, nil
 }
 
-// Close cierra la conexión a la base de datos
-func (r *Repository) Close() error {
+// Cerrar cierra la conexión a la base de datos
+func (r *Repository) Cerrar() error {
 	return r.db.Close()
 }
 
@@ -87,9 +86,9 @@ func crearTablas(db *sql.DB) error {
 	return nil
 }
 
-// Implementación de FacturaRepository
+// --- FacturaRepository ---
 
-func (r *Repository) Guardar(f *domain.Factura) error {
+func (r *Repository) GuardarFactura(f *domain.Factura) error {
 	_, err := r.db.Exec(
 		`INSERT INTO facturas (comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml, link_drive_pdf, fecha_creacion, fecha_actualiza, reintentos, requiere_correo, correo_comercio, notas)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -100,11 +99,11 @@ func (r *Repository) Guardar(f *domain.Factura) error {
 	return err
 }
 
-func (r *Repository) ObtenerPorID(id int64) (*domain.Factura, error) {
+func (r *Repository) ObtenerFacturaPorID(id int64) (*domain.Factura, error) {
 	return nil, nil // placeholder
 }
 
-func (r *Repository) ListarPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
+func (r *Repository) ListarFacturasPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
 	return nil, nil // placeholder
 }
 
@@ -112,7 +111,7 @@ func (r *Repository) ListarNuevasDelDia(fecha time.Time) ([]*domain.Factura, err
 	return nil, nil // placeholder
 }
 
-func (r *Repository) ActualizarEstado(id int64, estado domain.EstadoFactura) error {
+func (r *Repository) ActualizarEstadoFactura(id int64, estado domain.EstadoFactura) error {
 	_, err := r.db.Exec(`UPDATE facturas SET estado = ?, fecha_actualiza = ? WHERE id = ?`, estado, time.Now().Format("2006-01-02"), id)
 	return err
 }
@@ -122,13 +121,9 @@ func (r *Repository) ActualizarReintentos(id int64, reintentos int) error {
 	return err
 }
 
-func (r *Repository) Cerrar() error {
-	return r.db.Close()
-}
+// --- ComercioRepository ---
 
-// Implementación de ComercioRepository
-
-func (r *Repository) Guardar(c *domain.Comercio) error {
+func (r *Repository) GuardarComercio(c *domain.Comercio) error {
 	_, err := r.db.Exec(
 		`INSERT OR REPLACE INTO comercios (nombre, portal_url, requiere_credencial, usuario, contrasena, campos_formulario, ultima_facturacion, aprendido_en)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -137,17 +132,17 @@ func (r *Repository) Guardar(c *domain.Comercio) error {
 	return err
 }
 
-func (r *Repository) ObtenerPorNombre(nombre string) (*domain.Comercio, error) {
+func (r *Repository) ObtenerComercioPorNombre(nombre string) (*domain.Comercio, error) {
 	return nil, nil // placeholder
 }
 
-func (r *Repository) ListarTodos() ([]*domain.Comercio, error) {
+func (r *Repository) ListarComercios() ([]*domain.Comercio, error) {
 	return nil, nil // placeholder
 }
 
-// Implementación de UsuarioEmisorRepository
+// --- UsuarioEmisorRepository ---
 
-func (r *Repository) Guardar(u *domain.UsuarioEmisor) error {
+func (r *Repository) GuardarUsuarioEmisor(u *domain.UsuarioEmisor) error {
 	_, err := r.db.Exec(
 		`INSERT OR REPLACE INTO usuario_emisor (rfc, nombre, regimen_fiscal, codigo_postal, correo, configurado, fecha_alta)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -156,11 +151,11 @@ func (r *Repository) Guardar(u *domain.UsuarioEmisor) error {
 	return err
 }
 
-func (r *Repository) Obtener() (*domain.UsuarioEmisor, error) {
+func (r *Repository) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
 	return nil, nil // placeholder
 }
 
-func (r *Repository) Existe() bool {
+func (r *Repository) ExisteUsuarioEmisor() bool {
 	return false // placeholder
 }
 

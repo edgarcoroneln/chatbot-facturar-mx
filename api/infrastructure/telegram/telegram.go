@@ -27,16 +27,16 @@ func (b *Bot) SetServicios(facturacion *services.FacturacionService, onboarding 
 	log.Println("Servicios de dominio conectados al bot")
 }
 
-// StartPolling inicia el bot en modo polling (local)
-func (b *Bot) StartPolling() error {
+// IniciarPolling inicia el bot en modo polling (local)
+func (b *Bot) IniciarPolling() error {
 	log.Println("Bot iniciado en modo polling (local)")
 	// Aquí se usa github.com/go-telegram-bot-api/telegram-bot-api/v5
 	// Los handlers llaman a b.facturacionSvc y b.onboardingSvc
 	return nil
 }
 
-// StartWebhook inicia el bot en modo webhook (producción en VPS)
-func (b *Bot) StartWebhook() error {
+// IniciarWebhook inicia el bot en modo webhook (producción en VPS)
+func (b *Bot) IniciarWebhook(url string) error {
 	log.Println("Bot iniciado en modo webhook")
 	return nil
 }

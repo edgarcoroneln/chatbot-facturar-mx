@@ -35,12 +35,12 @@ func NewOnboardingService(
 
 // ConfigurarUsuarioEmisor guarda los datos fiscales del usuario
 func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo string) error {
-	existe := s.usuarioRepo.Existe()
+	existe := s.usuarioRepo.ExisteUsuarioEmisor()
 	var u *domain.UsuarioEmisor
 	var err error
 
 	if existe {
-		u, err = s.usuarioRepo.Obtener()
+		u, err = s.usuarioRepo.ObtenerUsuarioEmisor()
 		if err != nil {
 			return err
 		}
@@ -54,9 +54,9 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 	u.CodigoPostal = cp
 	u.Correo = correo
 	u.Configurado = true
-	u.FechaAlta = "2026-12-10" // placeholder, usar fecha real
+	u.FechaAlta = "2026-12-10"
 
-	return s.usuarioRepo.Guardar(u)
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
 }
 
 // ExtraerCartaSituacion extrae datos fiscales de la carta del SAT
@@ -72,7 +72,6 @@ func (s *OnboardingService) ExtraerCartaSituacion(pdf []byte) (map[string]interf
 // ConfigurarDrive guarda la carpeta de Google Drive destino
 func (s *OnboardingService) ConfigurarDrive(carpetaID string) error {
 	log.Printf("Configurando carpeta de Drive: %s", carpetaID)
-	// Aquí se validaría la conexión con Drive API
 	return nil
 }
 
