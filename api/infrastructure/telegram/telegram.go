@@ -23,8 +23,10 @@ const (
 	EstadoEsperaRegimen    EstadoUsuario = "espera_regimen"
 	EstadoEsperaCP         EstadoUsuario = "espera_cp"
 	EstadoEsperaCorreo     EstadoUsuario = "espera_correo"
-	EstadoEsperaDrive      EstadoUsuario = "espera_drive"
-	EstadoEsperaSheets     EstadoUsuario = "espera_sheets"
+	EstadoEsperaDrive         EstadoUsuario = "espera_drive"
+	EstadoEsperaSheets        EstadoUsuario = "espera_sheets"
+	EstadoEsperaPortalComercio EstadoUsuario = "espera_portal_comercio"
+	EstadoEsperaCredencialesComercio EstadoUsuario = "espera_credenciales_comercio"
 )
 
 // Bot implementa el bot de Telegram con polling y botones inline
@@ -36,7 +38,8 @@ type Bot struct {
 	onboardingSvc  *services.OnboardingService
 	chatID         int64                                    // chat ID del usuario propietario
 	estadosUsuarios map[int64]EstadoUsuario                 // estado de configuración por usuario
-	datosUsuario    map[int64]map[string]string             // datos temporales del usuario en configuración
+	datosUsuario       map[int64]map[string]string             // datos temporales del usuario en configuración
+	comercioPendiente  map[int64]string                          // comercio pendiente de configurar por usuario
 }
 
 // NewBot crea una instancia del bot de Telegram
@@ -54,8 +57,9 @@ func NewBot(token, mode string) (*Bot, error) {
 		api:             api,
 		token:           token,
 		mode:            mode,
-		estadosUsuarios: make(map[int64]EstadoUsuario),
-		datosUsuario:    make(map[int64]map[string]string),
+		estadosUsuarios:  make(map[int64]EstadoUsuario),
+		datosUsuario:     make(map[int64]map[string]string),
+		comercioPendiente: make(map[int64]string),
 	}, nil
 }
 
@@ -228,6 +232,8 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		b.btnConfigurarDrive(chatID)
 	case "btn_sheets":
 		b.btnConfigurarSheets(chatID)
+	case "btn_credenciales_saltar":
+		b.finalizarComercioNuevo(chatID)
 	default:
 		b.EnviarMensaje(chatID, "❓ Opción no reconocida. Usa el menú principal.")
 	}
@@ -699,6 +705,15 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message) {
 		return
 	}
 
+	// Si el servicio detectó un comercio nuevo, entrar en flujo de configuración de comercio (HU-05, HU-06)
+	comercioDetectado := b.facturacionSvc.ObtenerComercioDetectado()
+	if comercioDetectado != nil {
+		b.setEstadoUsuario(chatID, EstadoEsperaPortalComercio)
+		b.setDatoUsuario(chatID, "comercio_nombre", comercioDetectado.Nombre)
+		b.EnviarMensaje(chatID, "✅ Ticket recibido. Detectamos un comercio nuevo. Ahora configura su portal de facturación.")
+		return
+	}
+
 	b.EnviarMensaje(chatID, "✅ Ticket recibido y en proceso de facturación.")
 }
 
@@ -798,6 +813,12 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message) {
 		return
 	case EstadoEsperaSheets:
 		b.procesarSheets(chatID, texto)
+		return
+	case EstadoEsperaPortalComercio:
+		b.procesarPortalComercio(chatID, texto)
+		return
+	case EstadoEsperaCredencialesComercio:
+		b.procesarCredencialesComercio(chatID, texto)
 		return
 	}
 
@@ -967,6 +988,107 @@ func (b *Bot) procesarSheets(chatID int64, texto string) {
 	}
 	b.setDatoUsuario(chatID, "sheets", texto)
 	b.finalizarConfiguracion(chatID)
+}
+
+// procesarPortalComercio procesa la URL del portal de facturación del comercio nuevo (HU-06)
+func (b *Bot) procesarPortalComercio(chatID int64, texto string) {
+	if texto == "" {
+		b.EnviarMensaje(chatID, "❌ Por favor proporciona una URL válida del portal de facturación.")
+		return
+	}
+	b.setDatoUsuario(chatID, "portal", texto)
+	b.setEstadoUsuario(chatID, EstadoEsperaCredencialesComercio)
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Sin credenciales (facturación anónima)", "btn_credenciales_saltar")},
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID,
+		"🔗 Portal registrado: "+texto+"\n\n¿El portal requiere usuario y contraseña para facturar?",
+		botones,
+	)
+}
+
+// procesarCredencialesComercio procesa las credenciales del comercio nuevo (HU-06)
+func (b *Bot) procesarCredencialesComercio(chatID int64, texto string) {
+	if texto == "" {
+		// Usuario saltó credenciales, continuar con datos vacíos
+		b.finalizarComercioNuevo(chatID)
+		return
+	}
+
+	// Formato esperado: usuario|contraseña|campos_formulario (opcional)
+	partes := strings.Split(texto, "|")
+	usuario := strings.TrimSpace(partes[0])
+	contrasena := ""
+	camposFormulario := ""
+	if len(partes) >= 2 {
+		contrasena = strings.TrimSpace(partes[1])
+	}
+	if len(partes) >= 3 {
+		camposFormulario = strings.TrimSpace(partes[2])
+	}
+
+	portal := b.getDatoUsuario(chatID, "portal")
+	nombreComercio := b.getDatoUsuario(chatID, "comercio_nombre")
+
+	if portal == "" {
+		b.EnviarMensaje(chatID, "❌ No se encontró el portal del comercio. Intenta de nuevo.")
+		return
+	}
+
+	// Registrar comercio en el catálogo y continuar facturación (HU-05, HU-06)
+	err := b.facturacionSvc.ContinuarFacturacionComercioNuevo(
+		chatID,
+		nombreComercio,
+		portal,
+		usuario != "", // requiere credenciales si hay usuario
+		usuario,
+		contrasena,
+		camposFormulario,
+	)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error configurando comercio: %v", err))
+		b.limpiarDatosUsuario(chatID)
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	b.limpiarDatosUsuario(chatID)
+	b.EnviarMensaje(chatID, "✅ Comercio configurado correctamente. La facturación continuará automáticamente.")
+}
+
+// finalizarComercioNuevo finaliza la configuración de comercio nuevo sin credenciales
+func (b *Bot) finalizarComercioNuevo(chatID int64) {
+	portal := b.getDatoUsuario(chatID, "portal")
+	nombreComercio := b.getDatoUsuario(chatID, "comercio_nombre")
+
+	if portal == "" || nombreComercio == "" {
+		b.EnviarMensaje(chatID, "❌ Faltan datos del comercio. Intenta de nuevo.")
+		b.limpiarDatosUsuario(chatID)
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	err := b.facturacionSvc.ContinuarFacturacionComercioNuevo(
+		chatID,
+		nombreComercio,
+		portal,
+		false, // no requiere credenciales
+		"",
+		"",
+		"",
+	)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error configurando comercio: %v", err))
+		b.limpiarDatosUsuario(chatID)
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	b.limpiarDatosUsuario(chatID)
+	b.EnviarMensaje(chatID, "✅ Comercio configurado (sin credenciales). La facturación continuará automáticamente.")
 }
 
 // validarRFCMexicano valida que el RFC tenga el formato correcto de México

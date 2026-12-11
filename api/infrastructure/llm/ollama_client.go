@@ -11,12 +11,13 @@ import (
 
 // OllamaRequest representa una petición a la API de Ollama
 type OllamaRequest struct {
-	Model   string `json:"model"`
-	Prompt  string `json:"prompt"`
-	Stream  bool   `json:"stream"`
-	Format  string `json:"format,omitempty"`
-	System  string `json:"system,omitempty"`
-	Options Options `json:"options,omitempty"`
+	Model   string   `json:"model"`
+	Prompt  string   `json:"prompt"`
+	Stream  bool     `json:"stream"`
+	Format  string   `json:"format,omitempty"`
+	System  string   `json:"system,omitempty"`
+	Options Options  `json:"options,omitempty"`
+	Images  []string `json:"images,omitempty"`
 }
 
 // OllamaResponse representa una respuesta de Ollama
@@ -84,6 +85,46 @@ func (c *OllamaClient) Generar(model, system, prompt string, format string) (str
 	var ollamaResp OllamaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
 		return "", fmt.Errorf("error decodificando respuesta: %v", err)
+	}
+
+	return ollamaResp.Response, nil
+}
+
+// GenerarConImagen envía un prompt con imágenes a Ollama (para modelos visión como llava)
+func (c *OllamaClient) GenerarConImagen(model, system, prompt string, format string, images []string) (string, error) {
+	req := OllamaRequest{
+		Model:   model,
+		Prompt:  prompt,
+		Stream:  false,
+		Format:  format,
+		System:  system,
+		Images:  images,
+		Options: Options{
+			Temperature: 0.1,
+			TopP:        0.9,
+			TopK:        40,
+		},
+	}
+
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", fmt.Errorf("error serializando petición con imagen: %v", err)
+	}
+
+	resp, err := c.client.Post(c.baseURL+"/api/generate", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("error conectando a Ollama con imagen: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("Ollama retornó status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var ollamaResp OllamaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+		return "", fmt.Errorf("error decodificando respuesta con imagen: %v", err)
 	}
 
 	return ollamaResp.Response, nil

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -34,15 +35,12 @@ func (s *Service) VerificarConexion() error {
 	return s.ollamaClient.VerificarConexion()
 }
 
-// ExtraerDatosTicket extrae datos estructurados de una imagen de ticket
-// Nota: Para imágenes reales se requiere un modelo visión (llava) en Ollama.
-// Actualmente retorna un stub con instrucciones para el usuario sobre cómo preparar el dato.
+// ExtraerDatosTicket extrae datos estructurados de una imagen de ticket usando llava (visión)
 func (s *Service) ExtraerDatosTicket(imagen []byte) (map[string]interface{}, error) {
-	log.Printf("Extrayendo datos de ticket (tamaño: %d bytes)", len(imagen))
+	log.Printf("Extrayendo datos de ticket con llava (tamaño: %d bytes)", len(imagen))
 
-	// Si Ollama tiene un modelo visión (llava), aquí se enviaría la imagen
-	// Por ahora, usamos Ollama para procesar una descripción de texto si se provee
-	// El flujo real requiere que el usuario envíe la foto y el agente use llava para extraer
+	// Convertir imagen a base64 para enviarla a Ollama
+	imagenBase64 := base64.StdEncoding.EncodeToString(imagen)
 
 	prompt := `
 Eres un asistente experto en facturación CFDI (México). Analiza la siguiente imagen de un ticket o factura y extrae estos campos en formato JSON:
@@ -61,10 +59,10 @@ Eres un asistente experto en facturación CFDI (México). Analiza la siguiente i
 Responde SOLO con el JSON válido, sin texto adicional.
 `
 
-	respuesta, err := s.ollamaClient.Generar(s.primarioModel, "", prompt, "json")
+	respuesta, err := s.ollamaClient.GenerarConImagen("llava:7b", "", prompt, "json", []string{imagenBase64})
 	if err != nil {
 		// Si Ollama no está disponible, retornar datos vacíos para que el usuario los capture manualmente
-		log.Printf("Ollama no disponible para extracción: %v", err)
+		log.Printf("Ollama/llava no disponible para extracción: %v", err)
 		return map[string]interface{}{
 			"comercio":         "",
 			"rfc_receptor":     "",
@@ -80,7 +78,13 @@ Responde SOLO con el JSON válido, sin texto adicional.
 
 	datos, err := parsearRespuestaLLM(respuesta)
 	if err != nil {
-		return nil, fmt.Errorf("error parseando respuesta LLM: %v", err)
+		// Si no se puede parsear el JSON, intentar limpiar bloques de markdown
+		datosLimpios := limpiarJSON(respuesta)
+		datos, err2 := parsearRespuestaLLM(datosLimpios)
+		if err2 != nil {
+			return nil, fmt.Errorf("error parseando respuesta LLM: %v", err)
+		}
+		return datos, nil
 	}
 
 	return datos, nil

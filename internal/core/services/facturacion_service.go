@@ -22,7 +22,8 @@ type FacturacionService struct {
 	correo        ports.CorreoService
 	playwright    ports.PlaywrightService
 	llm           ports.LLMService
-	usuarioEmisor *domain.UsuarioEmisor
+	usuarioEmisor     *domain.UsuarioEmisor
+	comercioDetectado *domain.Comercio // comercio detectado como nuevo, pendiente de configurar
 }
 
 // NewFacturacionService crea una instancia del servicio de facturación
@@ -103,7 +104,13 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		if err2 := s.facturaRepo.GuardarFactura(factura); err2 != nil {
 			return err2
 		}
-		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. Proporciona el portal de facturación y las credenciales si las requiere.")
+
+		// Guardar comercio detectado para que el usuario configure el portal
+		s.comercioDetectado = &domain.Comercio{
+			Nombre: factura.Comercio,
+		}
+
+		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. Por favor, proporciona la URL del portal de facturación de este comercio.")
 		return nil // queda esperando respuesta del usuario (HU-06)
 	}
 
@@ -210,9 +217,52 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 	return nil
 }
 
-// formatMonto formatea un monto para mostrar al usuario
-func formatMonto(m float64) string {
-	return fmt.Sprintf("%.2f", m)
+// ObtenerComercioDetectado retorna el comercio detectado como nuevo, si existe
+func (s *FacturacionService) ObtenerComercioDetectado() *domain.Comercio {
+	return s.comercioDetectado
+}
+
+// ContinuarFacturacionComercioNuevo registra el comercio en el catálogo y continúa la facturación
+// implementa HU-05 (catálogo de comercios) y HU-06 (credenciales de comercio nuevo)
+func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nombreComercio string, portalURL string, requiereCredencial bool, usuario string, contrasena string, camposFormulario string) error {
+	// 1. Registrar el comercio en el catálogo (HU-05)
+	comercio := &domain.Comercio{
+		Nombre:             nombreComercio,
+		PortalURL:          portalURL,
+		RequiereCredencial: requiereCredencial,
+		Usuario:            usuario,
+		Contrasena:         contrasena,
+		CamposFormulario:   camposFormulario,
+		AprendidoEn:        time.Now().Format("2006-01-02"),
+	}
+
+	if err := s.comercioRepo.GuardarComercio(comercio); err != nil {
+		return fmt.Errorf("error guardando comercio en catálogo: %v", err)
+	}
+
+	// 2. Buscar la factura pendiente para este chat y comercio
+	facturas, err := s.facturaRepo.ListarFacturasPorEstado(domain.EstadoEsperando)
+	if err != nil {
+		return fmt.Errorf("error obteniendo facturas pendientes: %v", err)
+	}
+
+	var facturaPendiente *domain.Factura
+	for _, f := range facturas {
+		if f.Comercio == nombreComercio {
+			facturaPendiente = f
+			break
+		}
+	}
+
+	if facturaPendiente == nil {
+		return fmt.Errorf("no se encontró factura pendiente para el comercio %s", nombreComercio)
+	}
+
+	// 3. Limpiar comercio detectado
+	s.comercioDetectado = nil
+
+	// 4. Continuar con la navegación del portal (HU-07)
+	return s.procesarNavegacion(chatID, facturaPendiente, comercio)
 }
 
 // EnviarSolicitudCorreo implementa HU-09: envía correo solicitando factura a comercio sin portal
@@ -281,4 +331,9 @@ func (s *FacturacionService) ListarFacturasPorEstado(estado domain.EstadoFactura
 // ListarComercios delega al repositorio
 func (s *FacturacionService) ListarComercios() ([]*domain.Comercio, error) {
 	return s.comercioRepo.ListarComercios()
+}
+
+// formatMonto formatea un monto para mostrar al usuario
+func formatMonto(m float64) string {
+	return fmt.Sprintf("%.2f", m)
 }
