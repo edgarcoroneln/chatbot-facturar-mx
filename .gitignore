@@ -28,7 +28,16 @@ bot.log
 # macOS
 .DS_Store
 
+# Base de datos local (contiene chat_id, RFC y credenciales cifradas)
+data/*.db
+data/*.db.bak*
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
 # Obsidian Vault cache
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
 _Vault/.obsidian/workspace.json
 _Vault/.obsidian/workspace-mobile.json
 _Vault/.obsidian/cache
