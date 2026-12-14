@@ -143,7 +143,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			mockPlaywright.SetResultado(nil, nil, errors.New("fallo"))
 
 			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			err := svc.ProcesarTicket(12345, []byte("ticket"))
 			if err == nil {
@@ -257,7 +257,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			mockLlm := NewMockLLMService()
 
 			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 			reporte, err := svc.GenerarReporteDiario(12345, fecha)

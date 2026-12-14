@@ -20,7 +20,7 @@ func TestFacturacionService_ProcesarTicket_UsuarioNoConfigurado(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err == nil {
@@ -45,7 +45,7 @@ func TestFacturacionService_ProcesarTicket_LLMFalla(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err == nil {
@@ -70,7 +70,7 @@ func TestFacturacionService_ProcesarTicket_DatosIncompletos(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err == nil {
@@ -95,7 +95,7 @@ func TestFacturacionService_ProcesarTicket_ComercioNuevo(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err != nil {
@@ -129,7 +129,7 @@ func TestFacturacionService_ProcesarTicket_FlujoExitoso(t *testing.T) {
 	mockPlaywright.SetResultado([]byte("<xml>factura</xml>"), []byte("%PDF-1.4 factura"), nil)
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err != nil {
@@ -169,7 +169,7 @@ func TestFacturacionService_ProcesarTicket_PlaywrightFallaTras2Reintentos(t *tes
 	mockPlaywright.SetResultado(nil, nil, errors.New("portal no responde"))
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err == nil {
@@ -194,7 +194,7 @@ func TestFacturacionService_EnviarSolicitudCorreo_SinCorreo(t *testing.T) {
 	mockLlm := NewMockLLMService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.EnviarSolicitudCorreo(12345, "Tienda X", "", "XEXX010101000", "Juan", 100.0, "2026-12-10")
 	if err == nil {
@@ -215,7 +215,7 @@ func TestFacturacionService_EnviarSolicitudCorreo_Exitoso(t *testing.T) {
 	mockLlm := NewMockLLMService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	err := svc.EnviarSolicitudCorreo(12345, "Tienda X", "tienda@email.com", "XEXX010101000", "Juan Emisor", 100.0, "2026-12-10")
 	if err != nil {
@@ -241,7 +241,7 @@ func TestFacturacionService_GenerarReporteDiario_SinFacturas(t *testing.T) {
 	mockLlm := NewMockLLMService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	reporte, err := svc.GenerarReporteDiario(12345, fecha)
@@ -265,7 +265,7 @@ func TestFacturacionService_GenerarReporteDiario_ConFacturas(t *testing.T) {
 	mockLlm := NewMockLLMService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 

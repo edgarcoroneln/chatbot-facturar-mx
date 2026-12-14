@@ -13,17 +13,18 @@ import (
 
 // FacturacionService implementa el caso de uso de facturación CFDI (multiusuario)
 type FacturacionService struct {
-	facturaRepo      ports.FacturaRepository
-	comercioRepo     ports.ComercioRepository
-	usuarioRepo      ports.UsuarioEmisorRepository
-	telegram         ports.TelegramService
-	drive            ports.DriveService
-	sheets           ports.SheetsService
-	correo           ports.CorreoService
-	playwright       ports.PlaywrightService
-	llm              ports.LLMService
-	tenantID         int64
-	usuarioEmisor    *domain.UsuarioEmisor
+	facturaRepo       ports.FacturaRepository
+	comercioRepo      ports.ComercioRepository
+	usuarioRepo       ports.UsuarioEmisorRepository
+	telegram          ports.TelegramService
+	drive             ports.DriveService
+	sheets            ports.SheetsService
+	correo            ports.CorreoService
+	playwright        ports.PlaywrightService
+	llm               ports.LLMService
+	encryptionSvc     *EncryptionService // HU-23: cifrado de credenciales
+	tenantID          int64
+	usuarioEmisor     *domain.UsuarioEmisor
 	comercioDetectado *domain.Comercio // comercio detectado como nuevo, pendiente de configurar
 }
 
@@ -39,18 +40,20 @@ func NewFacturacionService(
 	correo ports.CorreoService,
 	playwright ports.PlaywrightService,
 	llm ports.LLMService,
+	encryptionSvc *EncryptionService,
 ) *FacturacionService {
 	return &FacturacionService{
-		facturaRepo:      facturaRepo,
-		comercioRepo:     comercioRepo,
-		usuarioRepo:      usuarioRepo,
-		telegram:         tg,
-		drive:            drive,
-		sheets:           sheets,
-		correo:           correo,
-		playwright:       playwright,
-		llm:              llm,
-		tenantID:         tenantID,
+		facturaRepo:       facturaRepo,
+		comercioRepo:      comercioRepo,
+		usuarioRepo:       usuarioRepo,
+		telegram:          tg,
+		drive:             drive,
+		sheets:            sheets,
+		correo:            correo,
+		playwright:        playwright,
+		llm:               llm,
+		encryptionSvc:     encryptionSvc,
+		tenantID:          tenantID,
 	}
 }
 
@@ -189,8 +192,18 @@ func (s *FacturacionService) detectarDuplicado(datos map[string]interface{}) (bo
 	return false, nil
 }
 
-// RegistrarComercioNuevo guarda un comercio aprendido en el catálogo (HU-05, multiusuario)
+// RegistrarComercioNuevo guarda un comercio aprendido en el catálogo (HU-05, multiusuario, HU-23 cifrado)
 func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL, dominioOficial string, plazoDias int, requiereCredencial bool, usuario, contrasena, camposFormulario string) error {
+	// Cifrar contraseña si hay (HU-23)
+	var contrasenaCifrada string
+	if contrasena != "" && s.encryptionSvc != nil {
+		cifrado, err := s.encryptionSvc.Cifrar(contrasena)
+		if err != nil {
+			return fmt.Errorf("error cifrando contraseña: %v", err)
+		}
+		contrasenaCifrada = cifrado
+	}
+
 	comercio := &domain.Comercio{
 		TenantID:           s.tenantID,
 		Nombre:             nombre,
@@ -199,7 +212,7 @@ func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL, dominioOf
 		PlazoFacturacionDias: plazoDias,
 		RequiereCredencial: requiereCredencial,
 		Usuario:            usuario,
-		Contrasena:         contrasena,
+		Contrasena:         contrasenaCifrada,
 		CamposFormulario:   camposFormulario,
 		AprendidoEn:        time.Now().Format("2006-01-02"),
 	}
@@ -246,6 +259,17 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 		"forma_pago":      factura.FormaPago,
 		"metodo_pago":     factura.MetodoPago,
 		"uso_cfdi":        factura.UsoCFDI,
+	}
+
+	// Agregar credenciales descifradas si el comercio las requiere (HU-23)
+	if comercio.RequiereCredencial && comercio.Contrasena != "" && s.encryptionSvc != nil {
+		contrasena, err := s.encryptionSvc.Descifrar(comercio.Contrasena)
+		if err != nil {
+			log.Printf("Advertencia: no se pudo descifrar contraseña de comercio %s: %v", comercio.Nombre, err)
+		} else {
+			campos["usuario_portal"] = comercio.Usuario
+			campos["contrasena_portal"] = contrasena
+		}
 	}
 
 	for intento := 1; intento <= 2; intento++ {
@@ -362,6 +386,16 @@ func (s *FacturacionService) ObtenerComercioDetectado() *domain.Comercio {
 // ContinuarFacturacionComercioNuevo registra el comercio en el catálogo y continúa la facturación
 // implementa HU-05 (catálogo de comercios) y HU-06 (credenciales de comercio nuevo)
 func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nombreComercio string, portalURL string, dominioOficial string, plazoDias int, requiereCredencial bool, usuario string, contrasena string, camposFormulario string) error {
+	// Cifrar contraseña si hay (HU-23)
+	var contrasenaCifrada string
+	if contrasena != "" && s.encryptionSvc != nil {
+		cifrado, err := s.encryptionSvc.Cifrar(contrasena)
+		if err != nil {
+			return fmt.Errorf("error cifrando contraseña: %v", err)
+		}
+		contrasenaCifrada = cifrado
+	}
+
 	// 1. Registrar el comercio en el catálogo (HU-05, multiusuario)
 	comercio := &domain.Comercio{
 		TenantID:           s.tenantID,
@@ -371,7 +405,7 @@ func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nom
 		PlazoFacturacionDias: plazoDias,
 		RequiereCredencial: requiereCredencial,
 		Usuario:            usuario,
-		Contrasena:         contrasena,
+		Contrasena:         contrasenaCifrada,
 		CamposFormulario:   camposFormulario,
 		AprendidoEn:        time.Now().Format("2006-01-02"),
 	}

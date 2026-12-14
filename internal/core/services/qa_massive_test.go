@@ -194,7 +194,7 @@ func TestMassive_HU08_Reintentos_DosFallos(t *testing.T) {
 		mockPlaywright.SetResultado(nil, nil, errors.New("fallo simulado"))
 
 		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
 		if err == nil {
@@ -245,7 +245,7 @@ func TestMassive_HU08_Reintentos_ExitoEnSegundoIntento(t *testing.T) {
 		}
 
 		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
 		if i%2 == 0 {
@@ -371,7 +371,7 @@ func TestMassive_HU19_Telegram_EstadosUsuario(t *testing.T) {
 	mockLlm := NewMockLLMService()
 
 	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	// Verificar que el servicio se crea correctamente con mocks
 	for i := 0; i < 100; i++ {
@@ -405,7 +405,7 @@ func TestMassive_HU09_Correo_EnviarSolicitud(t *testing.T) {
 		mockLlm := NewMockLLMService()
 
 		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		correo := "tienda" + string(rune('0'+i%10)) + "@email.com"
 		err := svc.EnviarSolicitudCorreo(12345, "Comercio "+string(rune('A'+i%26)), correo, "XEXX010101000", "Juan Emisor", float64(i*10), "2026-12-10")
@@ -439,7 +439,7 @@ func TestMassive_HU14_ReporteDiario(t *testing.T) {
 		mockLlm := NewMockLLMService()
 
 		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
-			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 

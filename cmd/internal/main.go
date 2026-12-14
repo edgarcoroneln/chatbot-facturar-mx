@@ -19,23 +19,25 @@ import (
 
 // ServiceFactory crea servicios de dominio por tenant (multiusuario)
 type ServiceFactory struct {
-	repo         *sqlite.Repository
-	driveSvc     *googledrive.Service
-	sheetsSvc    *googlesheets.Service
-	smtpSvc      *smtp.Service
-	pwSvc        *playwright.Service
-	llmSvc       *llm.Service
-	bot          *telegram.Bot
-	mu           sync.Mutex
+	repo             *sqlite.Repository
+	driveSvc         *googledrive.Service
+	sheetsSvc        *googlesheets.Service
+	smtpSvc          *smtp.Service
+	pwSvc            *playwright.Service
+	llmSvc           *llm.Service
+	bot              *telegram.Bot
+	encryptionKey    []byte // clave maestra de cifrado (HU-23)
+	mu               sync.Mutex
 	servicesByTenant map[int64]*tenantServices
 }
 
 type tenantServices struct {
 	facturacion *services.FacturacionService
 	onboarding  *services.OnboardingService
+	encryption  *services.EncryptionService
 }
 
-func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID string) (*ServiceFactory, error) {
+func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encryptionKey string) (*ServiceFactory, error) {
 	repo, err := sqlite.NewRepository(dbPath)
 	if err != nil {
 		return nil, err
@@ -75,6 +77,20 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID strin
 		log.Printf("Advertencia: Ollama no disponible: %v", err)
 	}
 
+	// Clave maestra de cifrado (debe ser 32 bytes para AES-256)
+	var key []byte
+	if encryptionKey != "" {
+		key = []byte(encryptionKey)
+		if len(key) != 32 {
+			log.Printf("Advertencia: ENCRYPTION_KEY debe tener 32 bytes, se usará clave por defecto (insegura para producción)")
+			key = nil
+		}
+	}
+	if key == nil {
+		// Clave por defecto solo para desarrollo (NO usar en producción)
+		key = []byte("0123456789abcdef0123456789abcdef")
+	}
+
 	factory := &ServiceFactory{
 		repo:             repo,
 		driveSvc:         driveSvc,
@@ -83,6 +99,7 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID strin
 		pwSvc:            pwSvc,
 		llmSvc:           llmSvc,
 		bot:              tgBot,
+		encryptionKey:    key,
 		servicesByTenant: make(map[int64]*tenantServices),
 	}
 
@@ -101,14 +118,22 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 		return ts
 	}
 
+	// Derivar clave de cifrado por tenant (HU-23)
+	claveTenant := services.DerivarClavePorTenant(f.encryptionKey, tenantID)
+	encryptionSvc, err := services.NewEncryptionService(claveTenant)
+	if err != nil {
+		log.Printf("Advertencia: no se pudo crear servicio de cifrado para tenant %d: %v", tenantID, err)
+	}
+
 	ts := &tenantServices{
 		facturacion: services.NewFacturacionService(
 			tenantID, f.repo, f.repo, f.repo,
-			f.bot, f.driveSvc, f.sheetsSvc, f.smtpSvc, f.pwSvc, f.llmSvc,
+			f.bot, f.driveSvc, f.sheetsSvc, f.smtpSvc, f.pwSvc, f.llmSvc, encryptionSvc,
 		),
 		onboarding: services.NewOnboardingService(
 			tenantID, f.repo, f.bot, f.driveSvc, f.sheetsSvc, f.llmSvc,
 		),
+		encryption: encryptionSvc,
 	}
 	f.servicesByTenant[tenantID] = ts
 	return ts
@@ -140,7 +165,8 @@ func main() {
 	}
 
 	// 2. Crear fábrica de servicios
-	factory, err := NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID)
+	encryptionKey := getEnv("ENCRYPTION_KEY", "")
+	factory, err := NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encryptionKey)
 	if err != nil {
 		log.Fatalf("Error inicializando fábrica de servicios: %v", err)
 	}
