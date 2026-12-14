@@ -38,6 +38,7 @@ type Adjunto struct {
 // PlaywrightService define el contrato para navegación autónoma de portales
 type PlaywrightService interface {
 	NavegarPortal(url string, campos map[string]string) (xml []byte, pdf []byte, err error)
+	CapturarCaptcha(url string) (imagen []byte, err error)
 }
 
 // LLMService define el contrato para el modelo de lenguaje (múltiple, paramétrico)

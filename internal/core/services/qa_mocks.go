@@ -28,8 +28,8 @@ type MockFacturaRepository struct {
 
 func NewMockFacturaRepository() *MockFacturaRepository {
 	return &MockFacturaRepository{
-		facturas:  make(map[int64]*domain.Factura),
-		nextID:    1,
+		facturas:    make(map[int64]*domain.Factura),
+		nextID:      1,
 		actualizarOK: true,
 	}
 }
@@ -42,7 +42,6 @@ func (m *MockFacturaRepository) GuardarFactura(f *domain.Factura) error {
 		return m.guardarErr
 	}
 	if f.ID > 0 && m.facturas[f.ID] != nil {
-		// UPDATE existente (simula SQLite UPDATE por ID)
 		m.facturas[f.ID] = f
 		return nil
 	}
@@ -52,18 +51,18 @@ func (m *MockFacturaRepository) GuardarFactura(f *domain.Factura) error {
 	return nil
 }
 
-func (m *MockFacturaRepository) ObtenerFacturaPorID(id int64) (*domain.Factura, error) {
+func (m *MockFacturaRepository) ObtenerFacturaPorID(id int64, tenantID int64) (*domain.Factura, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.obtenerCalled++
 	f, ok := m.facturas[id]
-	if !ok {
-		return nil, fmt.Errorf("factura %d no encontrada", id)
+	if !ok || f.TenantID != tenantID {
+		return nil, fmt.Errorf("factura %d no encontrada para tenant %d", id, tenantID)
 	}
 	return f, nil
 }
 
-func (m *MockFacturaRepository) ListarFacturasPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
+func (m *MockFacturaRepository) ListarFacturasPorEstado(estado domain.EstadoFactura, tenantID int64) ([]*domain.Factura, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listarCalled++
@@ -72,14 +71,14 @@ func (m *MockFacturaRepository) ListarFacturasPorEstado(estado domain.EstadoFact
 	}
 	var result []*domain.Factura
 	for _, f := range m.facturas {
-		if f.Estado == estado {
+		if f.Estado == estado && f.TenantID == tenantID {
 			result = append(result, f)
 		}
 	}
 	return result, nil
 }
 
-func (m *MockFacturaRepository) ListarNuevasDelDia(fecha time.Time) ([]*domain.Factura, error) {
+func (m *MockFacturaRepository) ListarNuevasDelDia(fecha time.Time, tenantID int64) ([]*domain.Factura, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.listarErr != nil {
@@ -88,30 +87,30 @@ func (m *MockFacturaRepository) ListarNuevasDelDia(fecha time.Time) ([]*domain.F
 	fechaStr := fecha.Format("2006-01-02")
 	var result []*domain.Factura
 	for _, f := range m.facturas {
-		if f.FechaCreacion.Format("2006-01-02") == fechaStr {
+		if f.FechaCreacion.Format("2006-01-02") == fechaStr && f.TenantID == tenantID {
 			result = append(result, f)
 		}
 	}
 	return result, nil
 }
 
-func (m *MockFacturaRepository) ActualizarEstadoFactura(id int64, estado domain.EstadoFactura) error {
+func (m *MockFacturaRepository) ActualizarEstadoFactura(id int64, estado domain.EstadoFactura, tenantID int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.actualizarOK {
 		return fmt.Errorf("error actualizando estado")
 	}
-	if f, ok := m.facturas[id]; ok {
+	if f, ok := m.facturas[id]; ok && f.TenantID == tenantID {
 		f.Estado = estado
 		f.FechaActualiza = time.Now()
 	}
 	return nil
 }
 
-func (m *MockFacturaRepository) ActualizarReintentos(id int64, reintentos int) error {
+func (m *MockFacturaRepository) ActualizarReintentos(id int64, reintentos int, tenantID int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if f, ok := m.facturas[id]; ok {
+	if f, ok := m.facturas[id]; ok && f.TenantID == tenantID {
 		f.Reintentos = reintentos
 	}
 	return nil
@@ -121,15 +120,15 @@ func (m *MockFacturaRepository) Cerrar() error { return nil }
 
 // MockComercioRepository implementa ComercioRepository en memoria para tests
 type MockComercioRepository struct {
-	mu             sync.Mutex
-	comercios      map[string]*domain.Comercio
-	nextID         int64
-	guardarCalled  int
-	obtenerCalled  int
-	listarCalled   int
-	guardarErr     error
-	obtenerErr     error
-	obtenerNotFound bool
+	mu               sync.Mutex
+	comercios        map[string]*domain.Comercio
+	nextID           int64
+	guardarCalled    int
+	obtenerCalled    int
+	listarCalled     int
+	guardarErr       error
+	obtenerErr       error
+	obtenerNotFound  bool
 }
 
 func NewMockComercioRepository() *MockComercioRepository {
@@ -152,7 +151,7 @@ func (m *MockComercioRepository) GuardarComercio(c *domain.Comercio) error {
 	return nil
 }
 
-func (m *MockComercioRepository) ObtenerComercioPorNombre(nombre string) (*domain.Comercio, error) {
+func (m *MockComercioRepository) ObtenerComercioPorNombre(nombre string, tenantID int64) (*domain.Comercio, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.obtenerCalled++
@@ -163,19 +162,32 @@ func (m *MockComercioRepository) ObtenerComercioPorNombre(nombre string) (*domai
 		return nil, fmt.Errorf("comercio %s no encontrado", nombre)
 	}
 	c, ok := m.comercios[nombre]
-	if !ok {
-		return nil, fmt.Errorf("comercio %s no encontrado", nombre)
+	if !ok || c.TenantID != tenantID {
+		return nil, fmt.Errorf("comercio %s no encontrado para tenant %d", nombre, tenantID)
 	}
 	return c, nil
 }
 
-func (m *MockComercioRepository) ListarComercios() ([]*domain.Comercio, error) {
+func (m *MockComercioRepository) ObtenerComercioPorPortal(portalURL string, tenantID int64) (*domain.Comercio, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.comercios {
+		if c.PortalURL == portalURL && c.TenantID == tenantID {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("comercio con portal %s no encontrado para tenant %d", portalURL, tenantID)
+}
+
+func (m *MockComercioRepository) ListarComercios(tenantID int64) ([]*domain.Comercio, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listarCalled++
 	var result []*domain.Comercio
 	for _, c := range m.comercios {
-		result = append(result, c)
+		if c.TenantID == tenantID {
+			result = append(result, c)
+		}
 	}
 	return result, nil
 }
@@ -210,24 +222,153 @@ func (m *MockUsuarioEmisorRepository) GuardarUsuarioEmisor(u *domain.UsuarioEmis
 	return nil
 }
 
-func (m *MockUsuarioEmisorRepository) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
+func (m *MockUsuarioEmisorRepository) ObtenerUsuarioEmisor(tenantID int64) (*domain.UsuarioEmisor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.obtenerCalled++
 	if m.obtenerErr != nil {
 		return nil, m.obtenerErr
 	}
-	if m.usuario == nil {
+	if m.usuario == nil || m.usuario.TenantID != tenantID {
 		return &domain.UsuarioEmisor{Configurado: false}, nil
 	}
 	return m.usuario, nil
 }
 
-func (m *MockUsuarioEmisorRepository) ExisteUsuarioEmisor() bool {
+func (m *MockUsuarioEmisorRepository) ExisteUsuarioEmisor(tenantID int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.existeCalled++
 	return m.existe
+}
+
+func (m *MockUsuarioEmisorRepository) ObtenerUsuarioPorChatID(chatID int64) (*domain.UsuarioEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usuario == nil || m.usuario.ChatID != chatID {
+		return nil, fmt.Errorf("usuario no encontrado para chat_id %d", chatID)
+	}
+	return m.usuario, nil
+}
+
+func (m *MockUsuarioEmisorRepository) ObtenerTenantPorChatID(chatID int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usuario == nil || m.usuario.ChatID != chatID {
+		return 0, fmt.Errorf("usuario no encontrado para chat_id %d", chatID)
+	}
+	return m.usuario.TenantID, nil
+}
+
+// --- MockRFCEmisorRepository (HU-38: Multi-RFC) ---
+type MockRFCEmisorRepository struct {
+	mu             sync.Mutex
+	rfcs           map[int64]*domain.RFCEmisor
+	nextID         int64
+	guardarCalled  int
+	obtenerCalled  int
+	listarCalled   int
+	guardarErr     error
+	obtenerErr     error
+	listarErr      error
+}
+
+func NewMockRFCEmisorRepository() *MockRFCEmisorRepository {
+	return &MockRFCEmisorRepository{
+		rfcs:   make(map[int64]*domain.RFCEmisor),
+		nextID: 1,
+	}
+}
+
+func (m *MockRFCEmisorRepository) GuardarRFCEmisor(r *domain.RFCEmisor) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardarCalled++
+	if m.guardarErr != nil {
+		return m.guardarErr
+	}
+	if r.ID > 0 && m.rfcs[r.ID] != nil {
+		m.rfcs[r.ID] = r
+		return nil
+	}
+	r.ID = m.nextID
+	m.nextID++
+	m.rfcs[r.ID] = r
+	return nil
+}
+
+func (m *MockRFCEmisorRepository) ObtenerRFCEmisorPorID(id int64, tenantID int64) (*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.obtenerCalled++
+	if m.obtenerErr != nil {
+		return nil, m.obtenerErr
+	}
+	r, ok := m.rfcs[id]
+	if !ok || r.TenantID != tenantID {
+		return nil, fmt.Errorf("RFC %d no encontrado para tenant %d", id, tenantID)
+	}
+	return r, nil
+}
+
+func (m *MockRFCEmisorRepository) ListarRFCsPorTenant(tenantID int64) ([]*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listarCalled++
+	if m.listarErr != nil {
+		return nil, m.listarErr
+	}
+	var result []*domain.RFCEmisor
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID && r.Activo {
+			result = append(result, r)
+		}
+	}
+	return result, nil
+}
+
+func (m *MockRFCEmisorRepository) ObtenerRFCPrincipal(tenantID int64) (*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID && r.EsPrincipal && r.Activo {
+			return r, nil
+		}
+	}
+	return nil, fmt.Errorf("no se encontró RFC principal para tenant %d", tenantID)
+}
+
+func (m *MockRFCEmisorRepository) EstablecerRFCPrincipal(tenantID int64, rfcID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Quitar principal a todos
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID {
+			r.EsPrincipal = false
+		}
+	}
+	// Marcar el seleccionado
+	r, ok := m.rfcs[rfcID]
+	if !ok || r.TenantID != tenantID || !r.Activo {
+		return fmt.Errorf("RFC %d no encontrado o no activo para tenant %d", rfcID, tenantID)
+	}
+	r.EsPrincipal = true
+	return nil
+}
+
+func (m *MockRFCEmisorRepository) EliminarRFCEmisor(id int64, tenantID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rfcs[id]
+	if !ok || r.TenantID != tenantID {
+		return fmt.Errorf("RFC %d no encontrado para tenant %d", id, tenantID)
+	}
+	if r.EsPrincipal {
+		return fmt.Errorf("no se puede eliminar el RFC principal")
+	}
+	r.Activo = false
+	r.FechaBaja = time.Now().Format("2006-01-02")
+	return nil
 }
 
 // ============================================================================
@@ -236,13 +377,13 @@ func (m *MockUsuarioEmisorRepository) ExisteUsuarioEmisor() bool {
 
 // MockTelegramService implementa TelegramService para tests
 type MockTelegramService struct {
-	mu                sync.Mutex
-	mensajesEnviados  []struct{ chatID int64; texto string }
-	documentosEnviados []struct{ chatID int64; nombre string; contenido []byte }
-	pollingCalled     bool
-	webhookCalled     bool
-	enviarErr         error
-	serviciosSet      bool
+	mu                   sync.Mutex
+	mensajesEnviados     []struct{ chatID int64; texto string }
+	documentosEnviados   []struct{ chatID int64; nombre string; contenido []byte }
+	pollingCalled        bool
+	webhookCalled        bool
+	enviarErr            error
+	serviciosSet         bool
 }
 
 func NewMockTelegramService() *MockTelegramService {
@@ -410,6 +551,8 @@ type MockPlaywrightService struct {
 	resultadoXML   []byte
 	resultadoPDF   []byte
 	navegacionErr  error
+	captchaErr     error
+	captchaImagen  []byte
 	iniciado       bool
 	cerrado        bool
 }
@@ -426,6 +569,15 @@ func (m *MockPlaywrightService) NavegarPortal(url string, campos map[string]stri
 		return nil, nil, m.navegacionErr
 	}
 	return m.resultadoXML, m.resultadoPDF, nil
+}
+
+func (m *MockPlaywrightService) CapturarCaptcha(url string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.captchaErr != nil {
+		return nil, m.captchaErr
+	}
+	return m.captchaImagen, nil
 }
 
 func (m *MockPlaywrightService) Iniciar() error {
@@ -448,6 +600,14 @@ func (m *MockPlaywrightService) SetResultado(xml []byte, pdf []byte, err error) 
 	m.resultadoXML = xml
 	m.resultadoPDF = pdf
 	m.navegacionErr = err
+}
+
+// SetCaptcha configura el resultado de CapturarCaptcha para tests
+func (m *MockPlaywrightService) SetCaptcha(imagen []byte, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.captchaImagen = imagen
+	m.captchaErr = err
 }
 
 // MockLLMService implementa LLMService para tests

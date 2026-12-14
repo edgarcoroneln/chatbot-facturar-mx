@@ -135,21 +135,21 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 				RequiereCredencial: false,
 			})
 			mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-			mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+			mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 			mockDrive := NewMockDriveService(true)
 			mockSheets := NewMockSheetsService(true)
 			mockSmtp := NewMockCorreoService()
 			mockPlaywright := NewMockPlaywrightService()
 			mockPlaywright.SetResultado(nil, nil, errors.New("fallo"))
 
-			svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
-				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			err := svc.ProcesarTicket(12345, []byte("ticket"))
 			if err == nil {
 				st.Fatal("esperaba error tras 2 reintentos")
 			}
-			facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoFallida)
+			facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoFallida, 0)
 			if len(facturas) != 1 {
 				st.Fatalf("esperaba 1 FALLIDA, obtuvo %d", len(facturas))
 			}
@@ -174,7 +174,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			if f.ID <= 0 {
 				st.Fatal("ID debe ser > 0")
 			}
-			obtenida, err := mockRepo.ObtenerFacturaPorID(f.ID)
+			obtenida, err := mockRepo.ObtenerFacturaPorID(f.ID, 0)
 			if err != nil {
 				st.Fatalf("error obteniendo: %v", err)
 			}
@@ -197,7 +197,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			if err := mockRepo.GuardarComercio(c); err != nil {
 				st.Fatalf("error guardando: %v", err)
 			}
-			obtenido, err := mockRepo.ObtenerComercioPorNombre(c.Nombre)
+			obtenido, err := mockRepo.ObtenerComercioPorNombre(c.Nombre, 0)
 			if err != nil {
 				st.Fatalf("error obteniendo: %v", err)
 			}
@@ -220,7 +220,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			if err := mockRepo.GuardarUsuarioEmisor(u); err != nil {
 				st.Fatalf("error guardando: %v", err)
 			}
-			if !mockRepo.ExisteUsuarioEmisor() {
+			if !mockRepo.ExisteUsuarioEmisor(0) {
 				st.Fatal("debería existir usuario")
 			}
 		})
@@ -249,15 +249,15 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			mockRepo := NewMockFacturaRepository()
 			mockComercioRepo := NewMockComercioRepository()
 			mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-			mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+			mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 			mockDrive := NewMockDriveService(false)
 			mockSheets := NewMockSheetsService(false)
 			mockSmtp := NewMockCorreoService()
 			mockPlaywright := NewMockPlaywrightService()
 			mockLlm := NewMockLLMService()
 
-			svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
-				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
+			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 			reporte, err := svc.GenerarReporteDiario(12345, fecha)

@@ -206,4 +206,36 @@ func descargarArchivo(pagina playwright.Page, url string) ([]byte, error) {
 	return nil, fmt.Errorf("formato inesperado en descarga")
 }
 
+// CapturarCaptcha toma una captura de pantalla de la página actual para enviarla al usuario (HU-26)
+func (s *Service) CapturarCaptcha(url string) ([]byte, error) {
+	if s.browser == nil {
+		if err := s.Iniciar(); err != nil {
+			return nil, err
+		}
+		defer s.Cerrar()
+	}
+
+	pagina, err := s.browser.NewPage()
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo crear página para capturar CAPTCHA: %v", err)
+	}
+	defer pagina.Close()
+
+	if _, err := pagina.Goto(url, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+		Timeout:   playwright.Float(30000),
+	}); err != nil {
+		return nil, fmt.Errorf("error navegando a %s para CAPTCHA: %v", url, err)
+	}
+
+	imagen, err := pagina.Screenshot(playwright.PageScreenshotOptions{
+		FullPage: playwright.Bool(true),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo capturar pantalla del CAPTCHA: %v", err)
+	}
+
+	return imagen, nil
+}
+
 var _ ports.PlaywrightService = (*Service)(nil)
