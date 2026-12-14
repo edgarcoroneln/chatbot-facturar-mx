@@ -24,13 +24,26 @@ type MockFacturaRepository struct {
 	actualizarOK  bool
 	listarErr     error
 	guardarErr    error
+	// HU-33: Casos Manuales
+	casosManuales     map[int64]*domain.CasoManual
+	casosNextID       int64
+	// HU-34: Métricas de Éxito
+	metricasExito     map[string]*domain.MetricaExito // clave: comercio_fecha
+	// HU-34: Canarios Diarios
+	canariosDiarios   []*domain.CanarioDiario
+	canariosNextID    int64
 }
 
 func NewMockFacturaRepository() *MockFacturaRepository {
 	return &MockFacturaRepository{
-		facturas:    make(map[int64]*domain.Factura),
-		nextID:      1,
-		actualizarOK: true,
+		facturas:      make(map[int64]*domain.Factura),
+		nextID:        1,
+		actualizarOK:  true,
+		casosManuales: make(map[int64]*domain.CasoManual),
+		casosNextID:   1,
+		metricasExito: make(map[string]*domain.MetricaExito),
+		canariosDiarios: make([]*domain.CanarioDiario, 0),
+		canariosNextID:  1,
 	}
 }
 
@@ -117,6 +130,185 @@ func (m *MockFacturaRepository) ActualizarReintentos(id int64, reintentos int, t
 }
 
 func (m *MockFacturaRepository) Cerrar() error { return nil }
+
+// --- HU-33: Casos Manuales (Mock) ---
+
+func (m *MockFacturaRepository) GuardarCasoManual(c *domain.CasoManual) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c.ID > 0 && m.casosManuales[c.ID] != nil {
+		m.casosManuales[c.ID] = c
+		return nil
+	}
+	c.ID = m.casosNextID
+	m.casosNextID++
+	m.casosManuales[c.ID] = c
+	return nil
+}
+
+func (m *MockFacturaRepository) ObtenerCasoManualPorID(id int64, tenantID int64) (*domain.CasoManual, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.casosManuales[id]
+	if !ok || c.TenantID != tenantID {
+		return nil, fmt.Errorf("caso manual %d no encontrado para tenant %d", id, tenantID)
+	}
+	return c, nil
+}
+
+func (m *MockFacturaRepository) ListarCasosManuales(tenantID int64, estado domain.EstadoCasoManual) ([]*domain.CasoManual, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var resultado []*domain.CasoManual
+	for _, c := range m.casosManuales {
+		if c.TenantID == tenantID && (string(estado) == "" || c.Estado == estado) {
+			resultado = append(resultado, c)
+		}
+	}
+	return resultado, nil
+}
+
+func (m *MockFacturaRepository) ListarCasosVencidos(tenantID int64) ([]*domain.CasoManual, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var resultado []*domain.CasoManual
+	ahora := time.Now()
+	for _, c := range m.casosManuales {
+		if c.TenantID == tenantID &&
+			(c.Estado == domain.EstadoCasoAbierto || c.Estado == domain.EstadoCasoEnProceso) &&
+			c.FechaVencimiento.Before(ahora) {
+			resultado = append(resultado, c)
+		}
+	}
+	return resultado, nil
+}
+
+func (m *MockFacturaRepository) ActualizarEstadoCasoManual(id int64, estado domain.EstadoCasoManual, resueltoPor string, notas string, tenantID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.casosManuales[id]
+	if !ok || c.TenantID != tenantID {
+		return fmt.Errorf("caso manual %d no encontrado para tenant %d", id, tenantID)
+	}
+	c.Estado = estado
+	c.ResueltoPor = resueltoPor
+	c.NotasResolucion = notas
+	if estado == domain.EstadoCasoResuelto || estado == domain.EstadoCasoCerrado {
+		ahora := time.Now()
+		c.FechaResolucion = &ahora
+	}
+	m.casosManuales[id] = c
+	return nil
+}
+
+func (m *MockFacturaRepository) ContarCasosAbiertos(tenantID int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, c := range m.casosManuales {
+		if c.TenantID == tenantID && (c.Estado == domain.EstadoCasoAbierto || c.Estado == domain.EstadoCasoEnProceso) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// --- HU-34: Métricas de Éxito (Mock) ---
+
+func (m *MockFacturaRepository) GuardarMetricaExito(metrica *domain.MetricaExito) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clave := fmt.Sprintf("%s_%s", metrica.Comercio, metrica.Fecha.Format("2006-01-02"))
+	m.metricasExito[clave] = metrica
+	return nil
+}
+
+func (m *MockFacturaRepository) ObtenerMetricaExito(comercio string, tenantID int64, fecha time.Time) (*domain.MetricaExito, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clave := fmt.Sprintf("%s_%s", comercio, fecha.Format("2006-01-02"))
+	metrica, ok := m.metricasExito[clave]
+	if !ok || metrica.TenantID != tenantID {
+		return nil, fmt.Errorf("metrica no encontrada para comercio %s, fecha %s", comercio, fecha.Format("2006-01-02"))
+	}
+	return metrica, nil
+}
+
+func (m *MockFacturaRepository) ListarMetricasExito(tenantID int64, comercio string, fechaDesde time.Time, fechaHasta time.Time) ([]*domain.MetricaExito, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var resultado []*domain.MetricaExito
+	for _, metrica := range m.metricasExito {
+		if metrica.TenantID == tenantID &&
+			(comercio == "" || metrica.Comercio == comercio) &&
+			(!metrica.Fecha.Before(fechaDesde) && !metrica.Fecha.After(fechaHasta)) {
+			resultado = append(resultado, metrica)
+		}
+	}
+	return resultado, nil
+}
+
+func (m *MockFacturaRepository) ActualizarMetricaExito(metrica *domain.MetricaExito) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clave := fmt.Sprintf("%s_%s", metrica.Comercio, metrica.Fecha.Format("2006-01-02"))
+	m.metricasExito[clave] = metrica
+	return nil
+}
+
+// --- HU-34: Canarios Diarios (Mock) ---
+
+func (m *MockFacturaRepository) GuardarCanarioDiario(canario *domain.CanarioDiario) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	canario.ID = m.canariosNextID
+	m.canariosNextID++
+	m.canariosDiarios = append(m.canariosDiarios, canario)
+	return nil
+}
+
+func (m *MockFacturaRepository) ObtenerCanariosDiarios(tenantID int64, fechaDesde time.Time, fechaHasta time.Time) ([]*domain.CanarioDiario, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var resultado []*domain.CanarioDiario
+	for _, c := range m.canariosDiarios {
+		if c.TenantID == tenantID &&
+			(!c.Fecha.Before(fechaDesde) && !c.Fecha.After(fechaHasta)) {
+			resultado = append(resultado, c)
+		}
+	}
+	return resultado, nil
+}
+
+func (m *MockFacturaRepository) ObtenerCanariosPorComercio(comercio string, tenantID int64, limite int) ([]*domain.CanarioDiario, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var resultado []*domain.CanarioDiario
+	for _, c := range m.canariosDiarios {
+		if c.TenantID == tenantID && c.Comercio == comercio {
+			resultado = append(resultado, c)
+			if len(resultado) >= limite {
+				break
+			}
+		}
+	}
+	return resultado, nil
+}
+
+func (m *MockFacturaRepository) ContarCanariosFallidosUltimaSemana(tenantID int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	unaSemanaAtras := time.Now().AddDate(0, 0, -7)
+	for _, c := range m.canariosDiarios {
+		if c.TenantID == tenantID && !c.Exitoso && !c.Fecha.Before(unaSemanaAtras) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// --- Fin HU-33 y HU-34 ---
 
 // MockComercioRepository implementa ComercioRepository en memoria para tests
 type MockComercioRepository struct {

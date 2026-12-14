@@ -121,6 +121,60 @@ func crearTablas(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_rfc_emisor_activo ON rfc_emisor(activo)`,
 		`CREATE INDEX IF NOT EXISTS idx_rfc_emisor_principal ON rfc_emisor(es_principal, tenant_id)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_rfc_emisor_rfc_tenant ON rfc_emisor(rfc, tenant_id) WHERE activo = 1`,
+		// --- HU-33: Casos Manuales ---
+		`CREATE TABLE IF NOT EXISTS caso_manual (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id INTEGER NOT NULL DEFAULT 0,
+			factura_id INTEGER,
+			comercio TEXT,
+			rfc_emisor TEXT,
+			monto REAL,
+			fecha_creacion TEXT,
+			fecha_vencimiento TEXT,
+			estado TEXT,
+			tipo_caso TEXT,
+			descripcion TEXT,
+			resuelto_por TEXT,
+			fecha_resolucion TEXT,
+			notas_resolucion TEXT,
+			sla_horas INTEGER DEFAULT 24
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_caso_manual_tenant ON caso_manual(tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_caso_manual_estado ON caso_manual(estado, tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_caso_manual_fecha_venc ON caso_manual(fecha_vencimiento)`,
+		// --- HU-34: Métricas de Éxito ---
+		`CREATE TABLE IF NOT EXISTS metrica_exito (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id INTEGER NOT NULL DEFAULT 0,
+			comercio TEXT,
+			portal_url TEXT,
+			fecha TEXT,
+			total_intentos INTEGER DEFAULT 0,
+			exitosos INTEGER DEFAULT 0,
+			fallidos INTEGER DEFAULT 0,
+			tasa_exito REAL DEFAULT 0,
+			tiempo_promedio_segundos REAL DEFAULT 0,
+			ultima_actualizacion TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_metrica_exito_tenant ON metrica_exito(tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_metrica_exito_comercio ON metrica_exito(comercio, tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_metrica_exito_fecha ON metrica_exito(fecha, tenant_id)`,
+		// --- HU-34: Canarios Diarios ---
+		`CREATE TABLE IF NOT EXISTS canario_diario (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id INTEGER NOT NULL DEFAULT 0,
+			comercio TEXT,
+			portal_url TEXT,
+			fecha TEXT,
+			exitoso INTEGER DEFAULT 0,
+			error_mensaje TEXT,
+			tiempo_ejecucion_segundos REAL DEFAULT 0,
+			detecto_captcha INTEGER DEFAULT 0,
+			creado_en TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_canario_diario_tenant ON canario_diario(tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_canario_diario_fecha ON canario_diario(fecha, tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_canario_diario_comercio ON canario_diario(comercio, tenant_id)`,
 	}
 
 	for _, tabla := range tablas {
@@ -435,6 +489,300 @@ func (r *Repository) EliminarRFCEmisor(id int64, tenantID int64) error {
 	return err
 }
 
+// --- CasoManualRepository (HU-33: Cola de casos manuales y consola del operador) ---
+
+func (r *Repository) GuardarCasoManual(c *domain.CasoManual) error {
+	if c.ID > 0 {
+		_, err := r.db.Exec(
+			`UPDATE caso_manual SET comercio = ?, rfc_emisor = ?, monto = ?, fecha_creacion = ?,
+				fecha_vencimiento = ?, estado = ?, tipo_caso = ?, descripcion = ?, resuelto_por = ?,
+				fecha_resolucion = ?, notas_resolucion = ?, sla_horas = ?
+			 WHERE id = ? AND tenant_id = ?`,
+			c.Comercio, c.RFCEmisor, c.Monto, c.FechaCreacion.Format("2006-01-02"),
+			c.FechaVencimiento.Format("2006-01-02"), c.Estado, c.TipoCaso, c.Descripcion,
+			c.ResueltoPor, c.FechaResolucion.Format("2006-01-02"), c.NotasResolucion, c.SLAHoras,
+			c.ID, c.TenantID,
+		)
+		return err
+	}
+	result, err := r.db.Exec(
+		`INSERT INTO caso_manual (tenant_id, factura_id, comercio, rfc_emisor, monto, fecha_creacion,
+			fecha_vencimiento, estado, tipo_caso, descripcion, resuelto_por, fecha_resolucion,
+			notas_resolucion, sla_horas)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.TenantID, c.FacturaID, c.Comercio, c.RFCEmisor, c.Monto,
+		c.FechaCreacion.Format("2006-01-02"), c.FechaVencimiento.Format("2006-01-02"),
+		c.Estado, c.TipoCaso, c.Descripcion, c.ResueltoPor, c.FechaResolucion.Format("2006-01-02"),
+		c.NotasResolucion, c.SLAHoras,
+	)
+	if err != nil {
+		return err
+	}
+	id, _ := result.LastInsertId()
+	c.ID = id
+	return nil
+}
+
+func (r *Repository) ObtenerCasoManualPorID(id int64, tenantID int64) (*domain.CasoManual, error) {
+	row := r.db.QueryRow(
+		`SELECT id, tenant_id, factura_id, comercio, rfc_emisor, monto, fecha_creacion,
+			fecha_vencimiento, estado, tipo_caso, descripcion, resuelto_por, fecha_resolucion,
+			notas_resolucion, sla_horas
+		 FROM caso_manual WHERE id = ? AND tenant_id = ?`, id, tenantID)
+	return escanearCasoManual(row)
+}
+
+func (r *Repository) ListarCasosManuales(tenantID int64, estado domain.EstadoCasoManual) ([]*domain.CasoManual, error) {
+	var query string
+	var args []interface{}
+
+	if string(estado) == "" {
+		query = `SELECT id, tenant_id, factura_id, comercio, rfc_emisor, monto, fecha_creacion,
+			fecha_vencimiento, estado, tipo_caso, descripcion, resuelto_por, fecha_resolucion,
+			notas_resolucion, sla_horas
+		 FROM caso_manual WHERE tenant_id = ? ORDER BY fecha_creacion DESC`
+		args = append(args, tenantID)
+	} else {
+		query = `SELECT id, tenant_id, factura_id, comercio, rfc_emisor, monto, fecha_creacion,
+			fecha_vencimiento, estado, tipo_caso, descripcion, resuelto_por, fecha_resolucion,
+			notas_resolucion, sla_horas
+		 FROM caso_manual WHERE tenant_id = ? AND estado = ? ORDER BY fecha_creacion DESC`
+		args = append(args, tenantID, string(estado))
+	}
+
+	rows, err := r.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var casos []*domain.CasoManual
+	for rows.Next() {
+		c, err := escanearCasoManual(rows)
+		if err != nil {
+			return nil, err
+		}
+		casos = append(casos, c)
+	}
+	return casos, nil
+}
+
+func (r *Repository) ListarCasosVencidos(tenantID int64) ([]*domain.CasoManual, error) {
+	rows, err := r.db.Query(
+		`SELECT id, tenant_id, factura_id, comercio, rfc_emisor, monto, fecha_creacion,
+			fecha_vencimiento, estado, tipo_caso, descripcion, resuelto_por, fecha_resolucion,
+			notas_resolucion, sla_horas
+		 FROM caso_manual WHERE tenant_id = ? AND fecha_vencimiento < date('now')
+		 AND estado IN ('ABIERTO', 'EN_PROCESO')
+		 ORDER BY fecha_vencimiento ASC`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var casos []*domain.CasoManual
+	for rows.Next() {
+		c, err := escanearCasoManual(rows)
+		if err != nil {
+			return nil, err
+		}
+		casos = append(casos, c)
+	}
+	return casos, nil
+}
+
+func (r *Repository) ActualizarEstadoCasoManual(id int64, estado domain.EstadoCasoManual, resueltoPor string, notas string, tenantID int64) error {
+	var fechaResolucion string
+	if estado == domain.EstadoCasoResuelto || estado == domain.EstadoCasoCerrado {
+		fechaResolucion = time.Now().Format("2006-01-02 15:04:05")
+	}
+	_, err := r.db.Exec(
+		`UPDATE caso_manual SET estado = ?, resuelto_por = ?, fecha_resolucion = ?, notas_resolucion = ?
+		 WHERE id = ? AND tenant_id = ?`,
+		estado, resueltoPor, fechaResolucion, notas, id, tenantID,
+	)
+	return err
+}
+
+func (r *Repository) ContarCasosAbiertos(tenantID int64) (int, error) {
+	var count int
+	err := r.db.QueryRow(
+		`SELECT COUNT(*) FROM caso_manual WHERE tenant_id = ? AND estado IN ('ABIERTO', 'EN_PROCESO')`,
+		tenantID,
+	).Scan(&count)
+	return count, err
+}
+
+// --- MetricaExitoRepository (HU-34: Métricas de éxito por comercio) ---
+
+func (r *Repository) GuardarMetricaExito(m *domain.MetricaExito) error {
+	// Verificar si ya existe una métrica para este comercio y fecha
+	existente, err := r.ObtenerMetricaExito(m.Comercio, m.TenantID, m.Fecha)
+	if err != nil && err.Error() != "sql: no rows in result set" {
+		return err
+	}
+	if existente != nil {
+		// Actualizar existente
+		m.ID = existente.ID
+		_, err := r.db.Exec(
+			`UPDATE metrica_exito SET total_intentos = ?, exitosos = ?, fallidos = ?,
+				tasa_exito = ?, tiempo_promedio_segundos = ?, ultima_actualizacion = ?
+			 WHERE id = ? AND tenant_id = ?`,
+			m.TotalIntentos, m.Exitosos, m.Fallidos, m.TasaExito, m.TiempoPromedioSegundos,
+			m.UltimaActualizacion.Format("2006-01-02"), m.ID, m.TenantID,
+		)
+		return err
+	}
+
+	result, err := r.db.Exec(
+		`INSERT INTO metrica_exito (tenant_id, comercio, portal_url, fecha, total_intentos,
+			exitosos, fallidos, tasa_exito, tiempo_promedio_segundos, ultima_actualizacion)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.TenantID, m.Comercio, m.PortalURL, m.Fecha.Format("2006-01-02"),
+		m.TotalIntentos, m.Exitosos, m.Fallidos, m.TasaExito, m.TiempoPromedioSegundos,
+		m.UltimaActualizacion.Format("2006-01-02"),
+	)
+	if err != nil {
+		return err
+	}
+	id, _ := result.LastInsertId()
+	m.ID = id
+	return nil
+}
+
+func (r *Repository) ObtenerMetricaExito(comercio string, tenantID int64, fecha time.Time) (*domain.MetricaExito, error) {
+	row := r.db.QueryRow(
+		`SELECT id, tenant_id, comercio, portal_url, fecha, total_intentos, exitosos, fallidos,
+			tasa_exito, tiempo_promedio_segundos, ultima_actualizacion
+		 FROM metrica_exito WHERE comercio = ? AND tenant_id = ? AND fecha = ?`,
+		comercio, tenantID, fecha.Format("2006-01-02"),
+	)
+	return escanearMetricaExito(row)
+}
+
+func (r *Repository) ListarMetricasExito(tenantID int64, comercio string, fechaDesde time.Time, fechaHasta time.Time) ([]*domain.MetricaExito, error) {
+	var query string
+	var args []interface{}
+
+	if comercio != "" {
+		query = `SELECT id, tenant_id, comercio, portal_url, fecha, total_intentos, exitosos, fallidos,
+			tasa_exito, tiempo_promedio_segundos, ultima_actualizacion
+		 FROM metrica_exito WHERE tenant_id = ? AND comercio = ? AND fecha >= ? AND fecha <= ?
+		 ORDER BY fecha DESC`
+		args = append(args, tenantID, comercio, fechaDesde.Format("2006-01-02"), fechaHasta.Format("2006-01-02"))
+	} else {
+		query = `SELECT id, tenant_id, comercio, portal_url, fecha, total_intentos, exitosos, fallidos,
+			tasa_exito, tiempo_promedio_segundos, ultima_actualizacion
+		 FROM metrica_exito WHERE tenant_id = ? AND fecha >= ? AND fecha <= ?
+		 ORDER BY fecha DESC`
+		args = append(args, tenantID, fechaDesde.Format("2006-01-02"), fechaHasta.Format("2006-01-02"))
+	}
+
+	rows, err := r.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var metricas []*domain.MetricaExito
+	for rows.Next() {
+		m, err := escanearMetricaExito(rows)
+		if err != nil {
+			return nil, err
+		}
+		metricas = append(metricas, m)
+	}
+	return metricas, nil
+}
+
+func (r *Repository) ActualizarMetricaExito(m *domain.MetricaExito) error {
+	_, err := r.db.Exec(
+		`UPDATE metrica_exito SET total_intentos = ?, exitosos = ?, fallidos = ?,
+			tasa_exito = ?, tiempo_promedio_segundos = ?, ultima_actualizacion = ?
+		 WHERE id = ? AND tenant_id = ?`,
+		m.TotalIntentos, m.Exitosos, m.Fallidos, m.TasaExito, m.TiempoPromedioSegundos,
+		m.UltimaActualizacion.Format("2006-01-02"), m.ID, m.TenantID,
+	)
+	return err
+}
+
+// --- CanarioDiarioRepository (HU-34: Canarios diarios por portal) ---
+
+func (r *Repository) GuardarCanarioDiario(c *domain.CanarioDiario) error {
+	result, err := r.db.Exec(
+		`INSERT INTO canario_diario (tenant_id, comercio, portal_url, fecha, exitoso,
+			error_mensaje, tiempo_ejecucion_segundos, detecto_captcha, creado_en)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.TenantID, c.Comercio, c.PortalURL, c.Fecha.Format("2006-01-02"),
+		boolToInt(c.Exitoso), c.ErrorMensaje, c.TiempoEjecucionSegundos,
+		boolToInt(c.DetectoCAPTCHA), c.CreadoEn.Format("2006-01-02 15:04:05"),
+	)
+	if err != nil {
+		return err
+	}
+	id, _ := result.LastInsertId()
+	c.ID = id
+	return nil
+}
+
+func (r *Repository) ObtenerCanariosDiarios(tenantID int64, fechaDesde time.Time, fechaHasta time.Time) ([]*domain.CanarioDiario, error) {
+	rows, err := r.db.Query(
+		`SELECT id, tenant_id, comercio, portal_url, fecha, exitoso, error_mensaje,
+			tiempo_ejecucion_segundos, detecto_captcha, creado_en
+		 FROM canario_diario WHERE tenant_id = ? AND fecha >= ? AND fecha <= ?
+		 ORDER BY fecha DESC, creado_en DESC`,
+		tenantID, fechaDesde.Format("2006-01-02"), fechaHasta.Format("2006-01-02"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var canarios []*domain.CanarioDiario
+	for rows.Next() {
+		c, err := escanearCanarioDiario(rows)
+		if err != nil {
+			return nil, err
+		}
+		canarios = append(canarios, c)
+	}
+	return canarios, nil
+}
+
+func (r *Repository) ObtenerCanariosPorComercio(comercio string, tenantID int64, limite int) ([]*domain.CanarioDiario, error) {
+	rows, err := r.db.Query(
+		`SELECT id, tenant_id, comercio, portal_url, fecha, exitoso, error_mensaje,
+			tiempo_ejecucion_segundos, detecto_captcha, creado_en
+		 FROM canario_diario WHERE tenant_id = ? AND comercio = ?
+		 ORDER BY fecha DESC, creado_en DESC LIMIT ?`,
+		tenantID, comercio, limite,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var canarios []*domain.CanarioDiario
+	for rows.Next() {
+		c, err := escanearCanarioDiario(rows)
+		if err != nil {
+			return nil, err
+		}
+		canarios = append(canarios, c)
+	}
+	return canarios, nil
+}
+
+func (r *Repository) ContarCanariosFallidosUltimaSemana(tenantID int64) (int, error) {
+	var count int
+	err := r.db.QueryRow(
+		`SELECT COUNT(*) FROM canario_diario WHERE tenant_id = ? AND exitoso = 0
+		 AND fecha >= date('now', '-7 days')`,
+		tenantID,
+	).Scan(&count)
+	return count, err
+}
+
 // scanner es una interfaz que implementan tanto sql.Row como sql.Rows
 type scanner interface {
 	Scan(dest ...interface{}) error
@@ -522,6 +870,83 @@ func escanearRFCEmisor(s scanner) (*domain.RFCEmisor, error) {
 		}
 	}
 	return &r, nil
+}
+
+func escanearCasoManual(s scanner) (*domain.CasoManual, error) {
+	var c domain.CasoManual
+	var estado int
+	var fechaVencimiento, fechaResolucion interface{}
+	var slaHoras int
+	err := s.Scan(
+		&c.ID, &c.TenantID, &c.FacturaID, &c.Comercio, &c.RFCEmisor, &c.Monto, &c.FechaCreacion,
+		&fechaVencimiento, &estado, &c.TipoCaso, &c.Descripcion, &c.ResueltoPor,
+		&fechaResolucion, &c.NotasResolucion, &slaHoras,
+	)
+	if err != nil {
+		return nil, err
+	}
+	c.Estado = domain.EstadoCasoManual(estado)
+	c.FechaVencimiento = parsearFecha(fechaVencimiento)
+	c.SLAHoras = slaHoras
+
+	if fechaResolucion != nil {
+		if fr, ok := fechaResolucion.(string); ok {
+			t, err := time.Parse("2006-01-02 15:04:05", fr)
+			if err == nil {
+				c.FechaResolucion = &t
+			}
+		}
+	}
+	return &c, nil
+}
+
+func escanearMetricaExito(s scanner) (*domain.MetricaExito, error) {
+	var m domain.MetricaExito
+	var fecha, ultimaActualizacion interface{}
+	err := s.Scan(
+		&m.ID, &m.TenantID, &m.Comercio, &m.PortalURL, &fecha,
+		&m.TotalIntentos, &m.Exitosos, &m.Fallidos, &m.TasaExito,
+		&m.TiempoPromedioSegundos, &ultimaActualizacion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	m.Fecha = parsearFecha(fecha)
+	if ultimaActualizacion != nil {
+		if ua, ok := ultimaActualizacion.(string); ok {
+			t, err := time.Parse("2006-01-02", ua)
+			if err == nil {
+				m.UltimaActualizacion = t
+			}
+		}
+	}
+	return &m, nil
+}
+
+func escanearCanarioDiario(s scanner) (*domain.CanarioDiario, error) {
+	var c domain.CanarioDiario
+	var fecha, creadoEn interface{}
+	var exitoso int
+	var detectoCaptcha int
+	err := s.Scan(
+		&c.ID, &c.TenantID, &c.Comercio, &c.PortalURL, &fecha,
+		&exitoso, &c.ErrorMensaje, &c.TiempoEjecucionSegundos, &detectoCaptcha, &creadoEn,
+	)
+	if err != nil {
+		return nil, err
+	}
+	c.Fecha = parsearFecha(fecha)
+	c.Exitoso = exitoso == 1
+	c.DetectoCAPTCHA = detectoCaptcha == 1
+	if creadoEn != nil {
+		if ce, ok := creadoEn.(string); ok {
+			t, err := time.Parse("2006-01-02 15:04:05", ce)
+			if err == nil {
+				c.CreadoEn = t
+			}
+		}
+	}
+	return &c, nil
 }
 
 func boolToInt(b bool) int {

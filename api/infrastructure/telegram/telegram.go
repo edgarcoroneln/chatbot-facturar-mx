@@ -519,6 +519,14 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message, facturacionSvc *services.Fac
 		b.cmdRFCPrincipal(chatID, onboardingSvc, facturacionSvc, textoComando(msg))
 	case "eliminar_rfc":
 		b.cmdEliminarRFC(chatID, onboardingSvc, textoComando(msg))
+	case "casos_manuales":
+		b.cmdCasosManuales(chatID, facturacionSvc)
+	case "consola_operador":
+		b.cmdConsolaOperador(chatID, facturacionSvc)
+	case "canario_diario":
+		b.cmdCanarioDiario(chatID, facturacionSvc, textoComando(msg))
+	case "metricas_exito":
+		b.cmdMetricasExito(chatID, facturacionSvc, textoComando(msg))
 	default:
 		b.EnviarMensajeConBotones(chatID,
 			"❓ Comando no reconocido. Usa los botones del menú o /start.",
@@ -1017,6 +1025,213 @@ func (b *Bot) cmdMisRFCs(chatID int64, facturacionSvc *services.FacturacionServi
 	b.EnviarMensajeConBotones(chatID, texto, botones)
 }
 
+// cmdCasosManuales lista los casos manuales del operador (HU-33)
+func (b *Bot) cmdCasosManuales(chatID int64, facturacionSvc *services.FacturacionService) {
+	casos, err := facturacionSvc.ListarCasosManuales(domain.EstadoCasoAbierto)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo casos manuales: %s", err.Error()))
+		return
+	}
+
+	if len(casos) == 0 {
+		b.EnviarMensaje(chatID, "📋 No hay casos manuales abiertos.")
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	texto := "📋 *Casos Manuales Abiertos*\n\n"
+	for _, c := range casos {
+		vencido := ""
+		if c.Estado == domain.EstadoCasoAbierto && time.Now().After(c.FechaVencimiento) {
+			vencido = " ⚠️ VENCIDO"
+		}
+		texto += fmt.Sprintf("• #%d - %s - $%.2f - %s%s\n", c.ID, c.Comercio, c.Monto, c.TipoCaso, vencido)
+	}
+	texto += "\nUsa /consola_operador para ver detalles y resolver casos."
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// cmdConsolaOperador muestra la consola del operador con casos abiertos y vencidos (HU-33)
+func (b *Bot) cmdConsolaOperador(chatID int64, facturacionSvc *services.FacturacionService) {
+	casosAbiertos, err := facturacionSvc.ListarCasosManuales(domain.EstadoCasoAbierto)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo casos: %s", err.Error()))
+		return
+	}
+	casosVencidos, err := facturacionSvc.ListarCasosVencidos()
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo casos vencidos: %s", err.Error()))
+		return
+	}
+	countAbiertos, err := facturacionSvc.ContarCasosAbiertos()
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error contando casos: %s", err.Error()))
+		return
+	}
+
+	texto := fmt.Sprintf("👨‍💼 *Consola del Operador*\n\n")
+	texto += fmt.Sprintf("• Casos abiertos: %d\n", countAbiertos)
+	texto += fmt.Sprintf("• Casos vencidos (SLA > 24h): %d\n\n", len(casosVencidos))
+
+	if len(casosAbiertos) > 0 {
+		texto += "*Casos abiertos:*\n"
+		for _, c := range casosAbiertos {
+			vencido := ""
+			if time.Now().After(c.FechaVencimiento) {
+				vencido = " ⚠️ VENCIDO"
+			}
+			texto += fmt.Sprintf("• #%d - %s - RFC: %s - $%.2f - %s - %s%s\n",
+				c.ID, c.Comercio, c.RFCEmisor, c.Monto, c.TipoCaso, c.Descripcion[:min(30, len(c.Descripcion))], vencido)
+		}
+	}
+
+	if len(casosVencidos) > 0 {
+		texto += "\n*⚠️ Casos vencidos (requieren atención urgente):*\n"
+		for _, c := range casosVencidos {
+			texto += fmt.Sprintf("• #%d - %s - RFC: %s - $%.2f - %s\n",
+				c.ID, c.Comercio, c.RFCEmisor, c.Monto, c.TipoCaso)
+		}
+	}
+
+	if len(casosAbiertos) == 0 && len(casosVencidos) == 0 {
+		texto += "✅ No hay casos pendientes."
+	}
+
+	texto += "\n\nUsa /casos_manuales para ver la lista completa."
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// cmdCanarioDiario ejecuta un canario de navegación contra un portal (HU-34)
+// Uso: /canario_diario <nombre_comercio>
+func (b *Bot) cmdCanarioDiario(chatID int64, facturacionSvc *services.FacturacionService, comercio string) {
+	if comercio == "" {
+		b.EnviarMensaje(chatID, "⚠️ Uso: /canario_diario <nombre_comercio>\nEjemplo: /canario_diario Walmart")
+		return
+	}
+
+	comercios, err := facturacionSvc.ListarComercios()
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo comercios: %s", err.Error()))
+		return
+	}
+
+	var portalURL string
+	comercioEncontrado := false
+	for _, c := range comercios {
+		if strings.EqualFold(c.Nombre, comercio) {
+			portalURL = c.PortalURL
+			comercioEncontrado = true
+			break
+		}
+	}
+
+	if !comercioEncontrado {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ No se encontró el comercio '%s' en el catálogo.", comercio))
+		return
+	}
+
+	b.EnviarMensaje(chatID, fmt.Sprintf("🔄 Ejecutando canario diario para %s (%s)...", comercio, portalURL))
+
+	canario, err := facturacionSvc.EjecutarCanarioDiario(comercio, portalURL)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error ejecutando canario: %s", err.Error()))
+		return
+	}
+
+	estado := "❌ FALLÓ"
+	if canario.Exitoso {
+		estado = "✅ ÉXITO"
+	}
+
+	captcha := ""
+	if canario.DetectoCAPTCHA {
+		captcha = " ⚠️ CAPTCHA detectado"
+	}
+
+	texto := fmt.Sprintf("🤖 *Canario Diario*\n\n")
+	texto += fmt.Sprintf("• Comercio: %s\n", comercio)
+	texto += fmt.Sprintf("• Portal: %s\n", portalURL)
+	texto += fmt.Sprintf("• Resultado: %s%s\n", estado, captcha)
+	texto += fmt.Sprintf("• Tiempo: %.2f segundos\n", canario.TiempoEjecucionSegundos)
+	if canario.ErrorMensaje != "" {
+		texto += fmt.Sprintf("• Error: %s\n", canario.ErrorMensaje)
+	}
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// cmdMetricasExito muestra las métricas de éxito de un comercio (HU-34)
+// Uso: /metricas_exito <nombre_comercio>
+func (b *Bot) cmdMetricasExito(chatID int64, facturacionSvc *services.FacturacionService, comercio string) {
+	if comercio == "" {
+		b.EnviarMensaje(chatID, "⚠️ Uso: /metricas_exito <nombre_comercio>\nEjemplo: /metricas_exito Walmart")
+		return
+	}
+
+	haceUnaSemana := time.Now().AddDate(0, 0, -7)
+	hoy := time.Now()
+
+	metricas, err := facturacionSvc.ListarMetricasExito(comercio, haceUnaSemana, hoy)
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo métricas: %s", err.Error()))
+		return
+	}
+
+	if len(metricas) == 0 {
+		b.EnviarMensaje(chatID, fmt.Sprintf("📊 No hay métricas para %s en la última semana.", comercio))
+		b.enviarMenuPrincipal(chatID)
+		return
+	}
+
+	texto := fmt.Sprintf("📊 *Métricas de Éxito - %s*\n\n", comercio)
+	totalIntentos := 0
+	totalExitosos := 0
+	totalFallidos := 0
+
+	for _, m := range metricas {
+		totalIntentos += m.TotalIntentos
+		totalExitosos += m.Exitosos
+		totalFallidos += m.Fallidos
+		texto += fmt.Sprintf("• %s: %d intentos, %d exitosos, %d fallidos (%.1f%%)\n",
+			m.Fecha.Format("02/01"), m.TotalIntentos, m.Exitosos, m.Fallidos, m.TasaExito)
+	}
+
+	tasaGeneral := 0.0
+	if totalIntentos > 0 {
+		tasaGeneral = float64(totalExitosos) / float64(totalIntentos) * 100.0
+	}
+	texto += fmt.Sprintf("\n*Total:* %d intentos, %.1f%% de éxito", totalIntentos, tasaGeneral)
+
+	canariosFallidos, err := facturacionSvc.ContarCanariosFallidosUltimaSemana()
+	if err == nil {
+		texto += fmt.Sprintf("\n*Canarios fallidos (7d):* %d", canariosFallidos)
+	}
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
+// min devuelve el mínimo de dos enteros (utilitario para truncar strings)
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // textoComando extrae el argumento de texto de un comando (ej: "/rfc_principal 3" -> "3")
 func textoComando(msg *tgbotapi.Message) string {
 	texto := msg.Text
@@ -1292,6 +1507,76 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message, facturacionSvc *services.Factur
 	b.EnviarMensaje(chatID, "✅ Ticket recibido y en proceso de facturación.")
 }
 
+// nombreSugiereConstancia reconoce los nombres habituales del PDF de la Constancia de
+// Situación Fiscal (p. ej. "CSF LONAS E IMP.pdf", "Constancia.pdf", "carta situación.pdf").
+func nombreSugiereConstancia(nombreLower string) bool {
+	for _, clave := range []string{"csf", "constancia", "carta", "situacion", "situación"} {
+		if strings.Contains(nombreLower, clave) {
+			return true
+		}
+	}
+	return false
+}
+
+// usuarioConfigurado indica si el usuario ya completó sus datos fiscales.
+func usuarioConfigurado(onboardingSvc *services.OnboardingService) bool {
+	u, err := onboardingSvc.ObtenerUsuarioEmisor()
+	return err == nil && u != nil && u.Configurado
+}
+
+// procesarConstancia lee la Constancia de Situación Fiscal y guarda los datos del usuario (HU-17).
+func (b *Bot) procesarConstancia(chatID int64, contenido []byte, onboardingSvc *services.OnboardingService) {
+	b.EnviarMensaje(chatID, "📄 Constancia de Situación Fiscal recibida. Leyendo tus datos...")
+
+	botonConfigurar := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("⚙️ Capturar mis datos", "btn_config")},
+	}
+
+	datos, err := onboardingSvc.ExtraerCartaSituacion(contenido)
+	if err != nil {
+		log.Printf("Error leyendo constancia: %v", err)
+		b.EnviarMensajeConBotones(chatID, "⚠️ No pude leer tu constancia. Puedes capturar tus datos a mano.", botonConfigurar)
+		return
+	}
+
+	rfc, _ := datos["rfc"].(string)
+	nombre, _ := datos["nombre"].(string)
+	regimen, _ := datos["regimen_fiscal"].(string)
+	regimenDesc, _ := datos["regimen_descripcion"].(string)
+	cp, _ := datos["codigo_postal"].(string)
+	correo, _ := datos["correo"].(string)
+	faltantes, _ := datos["faltantes"].([]string)
+
+	if rfc == "" {
+		b.EnviarMensajeConBotones(chatID,
+			"⚠️ No encontré el RFC en el PDF. Verifica que sea la Constancia de Situación Fiscal descargada del SAT, o captura tus datos a mano.",
+			botonConfigurar)
+		return
+	}
+
+	resumen := fmt.Sprintf("RFC: %s\nNombre: %s\nRégimen: %s %s\nCódigo postal: %s", rfc, nombre, regimen, regimenDesc, cp)
+
+	if len(faltantes) > 0 {
+		b.EnviarMensajeConBotones(chatID,
+			fmt.Sprintf("⚠️ Leí parte de tu constancia, pero me faltó: %s.\n\n%s\n\nCaptura tus datos para completarlos.",
+				strings.Join(faltantes, ", "), resumen),
+			botonConfigurar)
+		return
+	}
+
+	if err := onboardingSvc.ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo, chatID); err != nil {
+		log.Printf("Error guardando datos de la constancia: %v", err)
+		b.EnviarMensajeConBotones(chatID, fmt.Sprintf("❌ No pude guardar tus datos: %s", err.Error()), botonConfigurar)
+		return
+	}
+
+	b.EnviarMensajeConBotones(chatID,
+		"✅ Guardé tus datos fiscales de la constancia:\n\n"+resumen+"\n\nSi algo no es correcto, puedes corregirlo en Configurar mis datos.",
+		[][]tgbotapi.InlineKeyboardButton{
+			{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+		})
+}
+
 // manejarDocumento procesa un documento enviado (PDF, carta de situación fiscal) (multiusuario)
 func (b *Bot) manejarDocumento(msg *tgbotapi.Message, facturacionSvc *services.FacturacionService, onboardingSvc *services.OnboardingService, tenantID int64) {
 	chatID := msg.Chat.ID
@@ -1307,35 +1592,14 @@ func (b *Bot) manejarDocumento(msg *tgbotapi.Message, facturacionSvc *services.F
 		return
 	}
 
-	// Verificar si es una carta de situación fiscal
+	// ¿Es la Constancia de Situación Fiscal? Se reconoce por el nombre del archivo, por su
+	// contenido, o porque el usuario aún no configura su cuenta (en ese caso un PDF no puede ser
+	// un ticket a facturar).
 	nombreLower := strings.ToLower(documento.FileName)
-	if strings.Contains(nombreLower, "carta") ||
-		strings.Contains(nombreLower, "situacion") ||
-		strings.Contains(nombreLower, "situación") {
-		b.EnviarMensaje(chatID, "📄 Carta de situación fiscal recibida. Procesando...")
-
-		datos, err := onboardingSvc.ExtraerCartaSituacion(contenido)
-		if err != nil {
-			b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error extrayendo datos de la carta: %s", err.Error()))
-			return
-		}
-
-		rfc, _ := datos["rfc"].(string)
-		nombre, _ := datos["nombre"].(string)
-		regimen, _ := datos["regimen_fiscal"].(string)
-		cp, _ := datos["codigo_postal"].(string)
-		correo, _ := datos["correo"].(string)
-
-		if rfc != "" {
-			err = onboardingSvc.ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo, chatID)
-			if err != nil {
-				b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error guardando datos fiscales: %s", err.Error()))
-				return
-			}
-			b.EnviarMensaje(chatID, "✅ Datos fiscales extraídos de la carta de situación fiscal y guardados.")
-		} else {
-			b.EnviarMensaje(chatID, "⚠️ No se pudo extraer el RFC de la carta de situación fiscal. Configura los datos manualmente.")
-		}
+	if nombreSugiereConstancia(nombreLower) ||
+		onboardingSvc.EsConstanciaSituacionFiscal(contenido) ||
+		(strings.HasSuffix(nombreLower, ".pdf") && !usuarioConfigurado(onboardingSvc)) {
+		b.procesarConstancia(chatID, contenido, onboardingSvc)
 		return
 	}
 

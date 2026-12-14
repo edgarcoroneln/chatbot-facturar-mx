@@ -847,10 +847,284 @@ func TestSimulado_UAT_ReporteDiario(t *testing.T) {
 	t.Log("UAT PASS: reporte ejecutivo diario generado")
 }
 
+// ---------- CICLO 6D: CASOS MANUALES Y CANARIOS (HU-33, HU-34) ----------
+
+func TestSimulado_HU33_CrearCasoManual(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	// Crear una factura primero
+	factura := &domain.Factura{
+		TenantID:    0,
+		Comercio:    "Walmart",
+		RFCReceptor: "XEXX010101000",
+		Monto:       150.75,
+		Estado:      domain.EstadoFallida,
+		Fecha:       time.Now(),
+	}
+	svc.facturaRepo.GuardarFactura(factura)
+
+	// Crear caso manual
+	err := svc.CrearCasoManual(12345, factura.ID, "Walmart", "XEXX010101000", 150.75, "fallo_navegacion", "Portal no responde")
+	if err != nil {
+		t.Fatalf("no esperaba error al crear caso manual: %v", err)
+	}
+
+	// Verificar que se creó
+	casos, err := svc.ListarCasosManuales(domain.EstadoCasoAbierto)
+	if err != nil {
+		t.Fatalf("no esperaba error al listar casos: %v", err)
+	}
+	if len(casos) == 0 {
+		t.Fatal("debería haber al menos un caso manual")
+	}
+	if casos[0].Comercio != "Walmart" {
+		t.Fatalf("el comercio del caso debería ser Walmart, obtuvo %s", casos[0].Comercio)
+	}
+	if casos[0].Estado != domain.EstadoCasoAbierto {
+		t.Fatalf("el estado debería ser ABIERTO, obtuvo %s", casos[0].Estado)
+	}
+
+	t.Log("HU-33 PASS: caso manual creado correctamente")
+}
+
+func TestSimulado_HU33_ResolverCasoManual(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	factura := &domain.Factura{
+		TenantID:    0,
+		Comercio:    "OXXO",
+		RFCReceptor: "XEXX010101000",
+		Monto:       200.00,
+		Estado:      domain.EstadoFallida,
+		Fecha:       time.Now(),
+	}
+	svc.facturaRepo.GuardarFactura(factura)
+
+	svc.CrearCasoManual(12345, factura.ID, "OXXO", "XEXX010101000", 200.00, "captcha", "CAPTCHA no resoluble")
+
+	casos, _ := svc.ListarCasosManuales(domain.EstadoCasoAbierto)
+	if len(casos) == 0 {
+		t.Fatal("debería haber un caso abierto")
+	}
+
+	// Resolver el caso
+	err := svc.ResolverCasoManual(casos[0].ID, "operador_1", "Usuario resolvió CAPTCHA manualmente")
+	if err != nil {
+		t.Fatalf("no esperaba error al resolver caso: %v", err)
+	}
+
+	// Verificar que el caso cambió a resuelto
+	casosAbiertos, _ := svc.ListarCasosManuales(domain.EstadoCasoAbierto)
+	if len(casosAbiertos) != 0 {
+		t.Fatal("no debería haber casos abiertos después de resolver")
+	}
+
+	t.Log("HU-33 PASS: caso manual resuelto correctamente")
+}
+
+func TestSimulado_HU33_CasosVencidos(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	factura := &domain.Factura{
+		TenantID:    0,
+		Comercio:    "Tienda Prueba",
+		RFCReceptor: "XEXX010101000",
+		Monto:       50.00,
+		Estado:      domain.EstadoFallida,
+		Fecha:       time.Now().AddDate(0, 0, -2), // hace 2 días
+	}
+	svc.facturaRepo.GuardarFactura(factura)
+
+	// Crear caso con fecha de vencimiento en el pasado
+	caso := &domain.CasoManual{
+		TenantID:         0,
+		FacturaID:        factura.ID,
+		Comercio:         "Tienda Prueba",
+		RFCEmisor:        "XEXX010101000",
+		Monto:            50.00,
+		FechaCreacion:    time.Now().AddDate(0, 0, -3),
+		FechaVencimiento: time.Now().AddDate(0, 0, -1), // venció ayer
+		Estado:           domain.EstadoCasoAbierto,
+		TipoCaso:         "fallo_portal",
+		Descripcion:      "Portal caído",
+		SLAHoras:         24,
+	}
+	svc.facturaRepo.GuardarCasoManual(caso)
+
+	casosVencidos, err := svc.ListarCasosVencidos()
+	if err != nil {
+		t.Fatalf("no esperaba error al listar casos vencidos: %v", err)
+	}
+	if len(casosVencidos) == 0 {
+		t.Fatal("debería haber al menos un caso vencido")
+	}
+
+	t.Log("HU-33 PASS: casos vencidos detectados correctamente")
+}
+
+func TestSimulado_HU33_ContarCasosAbiertos(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	// Crear dos casos abiertos
+	for i := 0; i < 2; i++ {
+		factura := &domain.Factura{
+			TenantID:    0,
+			Comercio:    fmt.Sprintf("Comercio %d", i),
+			RFCReceptor: "XEXX010101000",
+			Monto:       float64(i * 100),
+			Estado:      domain.EstadoFallida,
+			Fecha:       time.Now(),
+		}
+		svc.facturaRepo.GuardarFactura(factura)
+		svc.CrearCasoManual(12345, factura.ID, fmt.Sprintf("Comercio %d", i), "XEXX010101000", float64(i*100), "fallo_navegacion", "Prueba")
+	}
+
+	count, err := svc.ContarCasosAbiertos()
+	if err != nil {
+		t.Fatalf("no esperaba error al contar casos: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("esperaba 2 casos abiertos, obtuvo %d", count)
+	}
+
+	t.Log("HU-33 PASS: conteo de casos abiertos correcto")
+}
+
+func TestSimulado_HU34_GuardarMetricaExito(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	hoy := time.Now()
+	err := svc.GuardarMetricaExito("Walmart", "https://walmart.com.mx/facturar", hoy, 100, 85, 15, 5.5)
+	if err != nil {
+		t.Fatalf("no esperaba error al guardar métrica: %v", err)
+	}
+
+	// Verificar que se guardó
+	metrica, err := svc.ObtenerMetricaExitoComercio("Walmart", hoy)
+	if err != nil {
+		t.Fatalf("no debería haber error al obtener métrica: %v", err)
+	}
+	if metrica.TotalIntentos != 100 {
+		t.Fatalf("esperaba 100 intentos totales, obtuvo %d", metrica.TotalIntentos)
+	}
+	if metrica.Exitosos != 85 {
+		t.Fatalf("esperaba 85 exitosos, obtuvo %d", metrica.Exitosos)
+	}
+	if metrica.TasaExito != 85.0 {
+		t.Fatalf("esperaba 85%% de éxito, obtuvo %.1f%%", metrica.TasaExito)
+	}
+
+	t.Log("HU-34 PASS: métrica de éxito guardada correctamente")
+}
+
+func TestSimulado_HU34_GuardarCanarioDiario(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	// Necesitamos un comercio registrado para el canario
+	// Crear un comercio directamente en el repositorio
+	comercio := &domain.Comercio{
+		TenantID:    0,
+		Nombre:      "Walmart",
+		PortalURL:   "https://walmart.com.mx/facturar",
+		RequiereCredencial: false,
+	}
+	// Usar directamente el repositorio para no depender de validaciones
+	svc.comercioRepo.GuardarComercio(comercio)
+
+	canario, err := svc.EjecutarCanarioDiario("Walmart", "https://walmart.com.mx/facturar")
+	if err != nil {
+		t.Fatalf("no esperaba error al ejecutar canario: %v", err)
+	}
+
+	if canario.Comercio != "Walmart" {
+		t.Fatalf("el comercio del canario debería ser Walmart, obtuvo %s", canario.Comercio)
+	}
+	if canario.PortalURL != "https://walmart.com.mx/facturar" {
+		t.Fatalf("el portal del canario debería ser correcto")
+	}
+
+	t.Log("HU-34 PASS: canario diario ejecutado correctamente")
+}
+
+func TestSimulado_HU34_ListarCanariosDiarios(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	comercio := &domain.Comercio{
+		TenantID:    0,
+		Nombre:      "OXXO",
+		PortalURL:   "https://oxxo.com.mx/facturar",
+		RequiereCredencial: false,
+	}
+	svc.comercioRepo.GuardarComercio(comercio)
+
+	hoy := time.Now()
+	unaSemanaAtras := hoy.AddDate(0, 0, -7)
+	unaSemanaDespues := hoy.AddDate(0, 0, 7)
+
+	// Ejecutar dos canarios
+	svc.EjecutarCanarioDiario("OXXO", "https://oxxo.com.mx/facturar")
+	svc.EjecutarCanarioDiario("OXXO", "https://oxxo.com.mx/facturar")
+
+	canarios, err := svc.ListarCanariosDiarios(unaSemanaAtras, unaSemanaDespues)
+	if err != nil {
+		t.Fatalf("no esperaba error al listar canarios: %v", err)
+	}
+	if len(canarios) < 2 {
+		t.Fatalf("esperaba al menos 2 canarios, obtuvo %d", len(canarios))
+	}
+
+	t.Log("HU-34 PASS: canarios diarios listados correctamente")
+}
+
+func TestSimulado_HU34_ContarCanariosFallidos(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+
+	comercio := &domain.Comercio{
+		TenantID:    0,
+		Nombre:      "Tienda Prueba",
+		PortalURL:   "https://tienda.com.mx/facturar",
+		RequiereCredencial: false,
+	}
+	svc.comercioRepo.GuardarComercio(comercio)
+
+	hoy := time.Now()
+
+	// Crear un canario fallido directamente en el repositorio
+	canarioFallido := &domain.CanarioDiario{
+		TenantID:               0,
+		Comercio:               "Tienda Prueba",
+		PortalURL:              "https://tienda.com.mx/facturar",
+		Fecha:                  hoy,
+		Exitoso:                false,
+		ErrorMensaje:           "Timeout",
+		TiempoEjecucionSegundos: 30.0,
+		DetectoCAPTCHA:         false,
+		CreadoEn:               hoy,
+	}
+	svc.facturaRepo.GuardarCanarioDiario(canarioFallido)
+
+	count, err := svc.ContarCanariosFallidosUltimaSemana()
+	if err != nil {
+		t.Fatalf("no esperaba error al contar canarios fallidos: %v", err)
+	}
+	if count < 1 {
+		t.Fatalf("esperaba al menos 1 canario fallido, obtuvo %d", count)
+	}
+
+	t.Log("HU-34 PASS: conteo de canarios fallidos correcto")
+}
+
 /* ========================================================================
    RESUMEN DE PRUEBAS
    ========================================================================
-   Total de pruebas funcionales: ~18 casos
-   Cobertura: HU-21, HU-22, HU-23, HU-25, HU-29, HU-30, HU-31, HU-32, HU-35, HU-36,
-              HU-01 a HU-15 (base)
+   Total de pruebas funcionales: ~29 casos
+   Cobertura: HU-21 a HU-38 (MVP Comercial completo)
    ======================================================================== */

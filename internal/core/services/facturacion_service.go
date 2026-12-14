@@ -718,3 +718,184 @@ func stringOrVacio(val interface{}) string {
 func formatMonto(m float64) string {
 	return fmt.Sprintf("%.2f", m)
 }
+
+// --- HU-33: Cola de casos manuales y consola del operador ---
+
+// CrearCasoManual crea un caso manual para una factura que requiere intervención humana (HU-33)
+func (s *FacturacionService) CrearCasoManual(chatID int64, facturaID int64, comercio string, rfcEmisor string, monto float64, tipoCaso string, descripcion string) error {
+	if _, err := s.facturaRepo.ObtenerFacturaPorID(facturaID, s.tenantID); err != nil {
+		return fmt.Errorf("factura no encontrada: %v", err)
+	}
+
+	fechaVencimiento := time.Now().Add(24 * time.Hour) // SLA de 24 horas
+
+	caso := &domain.CasoManual{
+		TenantID:         s.tenantID,
+		FacturaID:        facturaID,
+		Comercio:         comercio,
+		RFCEmisor:        rfcEmisor,
+		Monto:            monto,
+		FechaCreacion:    time.Now(),
+		FechaVencimiento: fechaVencimiento,
+		Estado:           domain.EstadoCasoAbierto,
+		TipoCaso:         tipoCaso,
+		Descripcion:      descripcion,
+		SLAHoras:         24,
+	}
+
+	return s.facturaRepo.GuardarCasoManual(caso)
+}
+
+// ListarCasosManuales lista todos los casos manuales del tenant (HU-33)
+func (s *FacturacionService) ListarCasosManuales(estado domain.EstadoCasoManual) ([]*domain.CasoManual, error) {
+	return s.facturaRepo.ListarCasosManuales(s.tenantID, estado)
+}
+
+// ListarCasosVencidos lista los casos manuales vencidos (SLA expirado) (HU-33)
+func (s *FacturacionService) ListarCasosVencidos() ([]*domain.CasoManual, error) {
+	return s.facturaRepo.ListarCasosVencidos(s.tenantID)
+}
+
+// ResolverCasoManual permite al operador resolver un caso manual (HU-33)
+func (s *FacturacionService) ResolverCasoManual(casoID int64, resueltoPor string, notas string) error {
+	return s.facturaRepo.ActualizarEstadoCasoManual(casoID, domain.EstadoCasoResuelto, resueltoPor, notas, s.tenantID)
+}
+
+// CerrarCasoManual cierra un caso manual resuelto (HU-33)
+func (s *FacturacionService) CerrarCasoManual(casoID int64, resueltoPor string, notas string) error {
+	return s.facturaRepo.ActualizarEstadoCasoManual(casoID, domain.EstadoCasoCerrado, resueltoPor, notas, s.tenantID)
+}
+
+// ContarCasosAbiertos cuenta los casos manuales abiertos/en proceso (HU-33)
+func (s *FacturacionService) ContarCasosAbiertos() (int, error) {
+	return s.facturaRepo.ContarCasosAbiertos(s.tenantID)
+}
+
+// --- HU-34: Canarios diarios y métricas de éxito ---
+
+// GuardarMetricaExito guarda o actualiza una métrica de éxito para un comercio (HU-34)
+func (s *FacturacionService) GuardarMetricaExito(comercio string, portalURL string, fecha time.Time, totalIntentos int, exitosos int, fallidos int, tiempoPromedioSegundos float64) error {
+	tasaExito := 0.0
+	if totalIntentos > 0 {
+		tasaExito = float64(exitosos) / float64(totalIntentos) * 100.0
+	}
+
+	metrica := &domain.MetricaExito{
+		TenantID:             s.tenantID,
+		Comercio:             comercio,
+		PortalURL:            portalURL,
+		Fecha:                fecha,
+		TotalIntentos:        totalIntentos,
+		Exitosos:             exitosos,
+		Fallidos:             fallidos,
+		TasaExito:            tasaExito,
+		TiempoPromedioSegundos: tiempoPromedioSegundos,
+		UltimaActualizacion:  time.Now(),
+	}
+
+	return s.facturaRepo.GuardarMetricaExito(metrica)
+}
+
+// ListarMetricasExito lista las métricas de éxito para un comercio en un rango de fechas (HU-34)
+func (s *FacturacionService) ListarMetricasExito(comercio string, fechaDesde time.Time, fechaHasta time.Time) ([]*domain.MetricaExito, error) {
+	return s.facturaRepo.ListarMetricasExito(s.tenantID, comercio, fechaDesde, fechaHasta)
+}
+
+// EjecutarCanarioDiario ejecuta una prueba de navegación contra un portal para medir su disponibilidad (HU-34)
+func (s *FacturacionService) EjecutarCanarioDiario(comercio string, portalURL string) (*domain.CanarioDiario, error) {
+	fecha := time.Now()
+	creadoEn := time.Now()
+
+	// Intentar navegar el portal con datos de prueba (canario)
+	campos := map[string]string{
+		"rfc_receptor":    "XEXX010101000",
+		"nombre_receptor": "Canario Prueba",
+		"monto":           "100.00",
+	}
+	if s.usuarioEmisor != nil {
+		campos["rfc_emisor"] = s.usuarioEmisor.RFC
+		campos["nombre_emisor"] = s.usuarioEmisor.Nombre
+	} else {
+		campos["rfc_emisor"] = "XEXX010101000"
+		campos["nombre_emisor"] = "Canario Prueba"
+	}
+
+	inicio := time.Now()
+	_, _, err := s.playwright.NavegarPortal(portalURL, campos)
+	tiempoEjecucion := time.Since(inicio).Seconds()
+
+	canario := &domain.CanarioDiario{
+		TenantID:               s.tenantID,
+		Comercio:               comercio,
+		PortalURL:              portalURL,
+		Fecha:                  fecha,
+		Exitoso:                err == nil,
+		ErrorMensaje:           "",
+		TiempoEjecucionSegundos: tiempoEjecucion,
+		DetectoCAPTCHA:         false,
+		CreadoEn:               creadoEn,
+	}
+
+	if err != nil {
+		canario.ErrorMensaje = err.Error()
+		// Detectar si el error es un CAPTCHA
+		if esErrorCaptcha(err) {
+			canario.DetectoCAPTCHA = true
+		}
+	}
+
+	if err := s.facturaRepo.GuardarCanarioDiario(canario); err != nil {
+		return nil, err
+	}
+
+	// Actualizar métrica de éxito acumulada para este comercio
+	metricaExistente, err := s.facturaRepo.ObtenerMetricaExito(comercio, s.tenantID, fecha)
+	if err != nil {
+		// No existe, crear nueva
+		totalIntentos := 1
+		exitosos := 0
+		fallidos := 0
+		if canario.Exitoso {
+			exitosos = 1
+		} else {
+			fallidos = 1
+		}
+		s.GuardarMetricaExito(comercio, portalURL, fecha, totalIntentos, exitosos, fallidos, tiempoEjecucion)
+	} else {
+		// Actualizar existente
+		metricaExistente.TotalIntentos++
+		if canario.Exitoso {
+			metricaExistente.Exitosos++
+		} else {
+			metricaExistente.Fallidos++
+		}
+		// Promedio ponderado del tiempo
+		metricaExistente.TiempoPromedioSegundos = (metricaExistente.TiempoPromedioSegundos*float64(metricaExistente.TotalIntentos-1) + tiempoEjecucion) / float64(metricaExistente.TotalIntentos)
+		metricaExistente.UltimaActualizacion = time.Now()
+		s.GuardarMetricaExito(metricaExistente.Comercio, metricaExistente.PortalURL, metricaExistente.Fecha,
+			metricaExistente.TotalIntentos, metricaExistente.Exitosos, metricaExistente.Fallidos,
+			metricaExistente.TiempoPromedioSegundos)
+	}
+
+	return canario, nil
+}
+
+// ListarCanariosDiarios lista los canarios diarios en un rango de fechas (HU-34)
+func (s *FacturacionService) ListarCanariosDiarios(fechaDesde time.Time, fechaHasta time.Time) ([]*domain.CanarioDiario, error) {
+	return s.facturaRepo.ObtenerCanariosDiarios(s.tenantID, fechaDesde, fechaHasta)
+}
+
+// ListarCanariosPorComercio lista los canarios de un comercio específico (HU-34)
+func (s *FacturacionService) ListarCanariosPorComercio(comercio string, limite int) ([]*domain.CanarioDiario, error) {
+	return s.facturaRepo.ObtenerCanariosPorComercio(comercio, s.tenantID, limite)
+}
+
+// ContarCanariosFallidosUltimaSemana cuenta canarios fallidos en la última semana (HU-34)
+func (s *FacturacionService) ContarCanariosFallidosUltimaSemana() (int, error) {
+	return s.facturaRepo.ContarCanariosFallidosUltimaSemana(s.tenantID)
+}
+
+// ObtenerMetricaExitoComercio obtiene la métrica de éxito más reciente para un comercio (HU-34)
+func (s *FacturacionService) ObtenerMetricaExitoComercio(comercio string, fecha time.Time) (*domain.MetricaExito, error) {
+	return s.facturaRepo.ObtenerMetricaExito(comercio, s.tenantID, fecha)
+}

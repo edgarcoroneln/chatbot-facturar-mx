@@ -11,6 +11,7 @@ import (
 	"asistente-facturacion/api/infrastructure/googledrive"
 	"asistente-facturacion/api/infrastructure/googlesheets"
 	"asistente-facturacion/api/infrastructure/llm"
+	"asistente-facturacion/api/infrastructure/pdftexto"
 	"asistente-facturacion/api/infrastructure/playwright"
 	"asistente-facturacion/api/infrastructure/smtp"
 	"asistente-facturacion/api/infrastructure/sqlite"
@@ -135,6 +136,7 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 		),
 		encryption: encryptionSvc,
 	}
+	ts.onboarding.SetExtractorPDF(pdftexto.New()) // HU-17: lectura de la constancia en PDF
 	f.servicesByTenant[tenantID] = ts
 	return ts
 }

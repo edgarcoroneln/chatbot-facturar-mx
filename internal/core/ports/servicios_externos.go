@@ -41,6 +41,12 @@ type PlaywrightService interface {
 	CapturarCaptcha(url string) (imagen []byte, err error)
 }
 
+// ExtractorTextoPDF obtiene el texto de un PDF con texto embebido, como la Constancia de
+// Situación Fiscal del SAT (HU-17).
+type ExtractorTextoPDF interface {
+	ExtraerTexto(pdf []byte) (string, error)
+}
+
 // LLMService define el contrato para el modelo de lenguaje (múltiple, paramétrico)
 type LLMService interface {
 	ExtraerDatosTicket(imagen []byte) (map[string]interface{}, error)

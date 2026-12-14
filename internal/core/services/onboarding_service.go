@@ -19,6 +19,7 @@ type OnboardingService struct {
 	drive         ports.DriveService
 	sheets        ports.SheetsService
 	llm           ports.LLMService
+	pdfTexto      ports.ExtractorTextoPDF // HU-17: lectura de la constancia en PDF
 	tenantID      int64
 }
 
@@ -262,8 +263,48 @@ func (s *OnboardingService) ObtenerUsuarioPorChatID(chatID int64) (*domain.Usuar
 	return s.usuarioRepo.ObtenerUsuarioPorChatID(chatID)
 }
 
-// ExtraerCartaSituacion extrae datos fiscales de la carta del SAT usando LLM (HU-17)
+// SetExtractorPDF conecta el adaptador que lee el texto de PDFs (HU-17).
+func (s *OnboardingService) SetExtractorPDF(e ports.ExtractorTextoPDF) {
+	s.pdfTexto = e
+}
+
+// textoPDF regresa el texto del PDF, o "" si no hay extractor o el PDF no tiene texto.
+func (s *OnboardingService) textoPDF(pdf []byte) string {
+	if s.pdfTexto == nil {
+		return ""
+	}
+	texto, err := s.pdfTexto.ExtraerTexto(pdf)
+	if err != nil {
+		log.Printf("No se pudo leer el texto del PDF: %v", err)
+		return ""
+	}
+	return texto
+}
+
+// EsConstanciaSituacionFiscal indica si el contenido del PDF es una constancia del SAT,
+// sin depender del nombre del archivo.
+func (s *OnboardingService) EsConstanciaSituacionFiscal(pdf []byte) bool {
+	return EsConstanciaSituacionFiscal(s.textoPDF(pdf))
+}
+
+// ExtraerCartaSituacion extrae los datos fiscales de la Constancia de Situación Fiscal del SAT
+// (HU-17). Lee el texto del PDF y lo interpreta con reglas fijas; si no hay extractor de PDF o
+// el texto no trae RFC, recurre al LLM.
 func (s *OnboardingService) ExtraerCartaSituacion(pdf []byte) (map[string]interface{}, error) {
+	if texto := s.textoPDF(pdf); texto != "" {
+		d := ParsearConstanciaSituacionFiscal(texto)
+		if d.RFC != "" {
+			return map[string]interface{}{
+				"rfc":                 d.RFC,
+				"nombre":              d.Nombre,
+				"regimen_fiscal":      d.RegimenFiscal,
+				"regimen_descripcion": d.RegimenDescripcion,
+				"codigo_postal":       d.CodigoPostal,
+				"correo":              d.Correo,
+				"faltantes":           d.Faltantes(),
+			}, nil
+		}
+	}
 	if s.llm == nil {
 		return nil, fmt.Errorf("LLM service no configurado")
 	}
