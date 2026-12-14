@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
 	"log"
 	"os"
 	"strconv"
@@ -124,11 +126,12 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 
 	ts := &tenantServices{
 		facturacion: services.NewFacturacionService(
-			tenantID, f.repo, f.repo, f.repo,
+			tenantID, f.repo, f.repo, f.repo, f.repo, // HU-38: f.repo también implementa RFCEmisorRepository
 			f.bot, f.driveSvc, f.sheetsSvc, f.smtpSvc, f.pwSvc, f.llmSvc, encryptionSvc,
 		),
 		onboarding: services.NewOnboardingService(
-			tenantID, f.repo, f.bot, f.driveSvc, f.sheetsSvc, f.llmSvc,
+			tenantID, f.repo, f.repo, // HU-38: f.repo también implementa RFCEmisorRepository
+			f.bot, f.driveSvc, f.sheetsSvc, f.llmSvc,
 		),
 		encryption: encryptionSvc,
 	}
@@ -140,6 +143,13 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 func (f *ServiceFactory) GetOrCreateTenantServicesByChatID(chatID int64) (*services.FacturacionService, *services.OnboardingService, int64, error) {
 	// Buscar el usuario por chat_id para obtener el tenant_id
 	usuario, err := f.repo.ObtenerUsuarioPorChatID(chatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Primer contacto de este chat: crear su tenant para que pueda hacer el onboarding (HU-21)
+		usuario, err = f.repo.RegistrarTenantParaChat(chatID)
+		if err == nil {
+			log.Printf("Tenant %d creado para un chat nuevo", usuario.TenantID)
+		}
+	}
 	if err != nil {
 		return nil, nil, 0, err
 	}

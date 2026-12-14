@@ -23,6 +23,7 @@ type FacturacionService struct {
 	facturaRepo       ports.FacturaRepository
 	comercioRepo      ports.ComercioRepository
 	usuarioRepo       ports.UsuarioEmisorRepository
+	rfcEmisorRepo     ports.RFCEmisorRepository // HU-38: multi-RFC
 	telegram          ports.TelegramService
 	drive             ports.DriveService
 	sheets            ports.SheetsService
@@ -43,6 +44,7 @@ func NewFacturacionService(
 	facturaRepo ports.FacturaRepository,
 	comercioRepo ports.ComercioRepository,
 	usuarioRepo ports.UsuarioEmisorRepository,
+	rfcEmisorRepo ports.RFCEmisorRepository, // HU-38
 	tg ports.TelegramService,
 	drive ports.DriveService,
 	sheets ports.SheetsService,
@@ -55,6 +57,7 @@ func NewFacturacionService(
 		facturaRepo:       facturaRepo,
 		comercioRepo:      comercioRepo,
 		usuarioRepo:       usuarioRepo,
+		rfcEmisorRepo:     rfcEmisorRepo, // HU-38
 		telegram:          tg,
 		drive:             drive,
 		sheets:            sheets,
@@ -76,6 +79,30 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return errors.New("usuario emisor no configurado")
 	}
 	s.usuarioEmisor = usuario
+
+	// HU-38: Verificar RFC principal. Si no hay, intentar asignar uno automáticamente o pedir selección.
+	if s.rfcEmisorRepo != nil && usuario.RFCPrincipalID == 0 {
+		rfcs, err := s.rfcEmisorRepo.ListarRFCsPorTenant(s.tenantID)
+		if err != nil {
+			return fmt.Errorf("error obteniendo RFCs: %v", err)
+		}
+		if len(rfcs) == 0 {
+			s.telegram.EnviarMensaje(chatID, "⚠️ No tienes RFCs registrados. Usa /agregar_rfc para registrar tu RFC fiscal antes de facturar.")
+			return errors.New("sin RFCs registrados")
+		}
+		if len(rfcs) == 1 {
+			// Asignar automáticamente el único RFC como principal
+			if err := s.rfcEmisorRepo.EstablecerRFCPrincipal(s.tenantID, rfcs[0].ID); err != nil {
+				return fmt.Errorf("error estableciendo RFC principal: %v", err)
+			}
+			usuario.RFCPrincipalID = rfcs[0].ID
+			s.usuarioEmisor = usuario
+			s.telegram.EnviarMensaje(chatID, fmt.Sprintf("✅ RFC principal configurado automáticamente: %s (%s)", rfcs[0].RFC, rfcs[0].Nombre))
+		} else {
+			// Múltiple RFCs sin principal: pedir selección
+			return ErrRFCSeleccionRequerida
+		}
+	}
 
 	// Verificar consentimiento de privacidad (HU-22)
 	if !usuario.ConsentimientoPrivacidad {
@@ -118,9 +145,10 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return errors.New("ticket duplicado")
 	}
 
-	// 6. Crear factura en estado PENDIENTE
+	// 6. Crear factura en estado PENDIENTE (usar RFC principal por defecto, HU-38)
 	factura := &domain.Factura{
 		TenantID:       s.tenantID,
+		RFCEmisorID:    usuario.RFCPrincipalID, // RFC favorito/principal por defecto
 		Comercio:       datos["comercio"].(string),
 		RFCReceptor:    datos["rfc_receptor"].(string),
 		NombreReceptor: datos["nombre_receptor"].(string),
@@ -336,6 +364,9 @@ func esDominioValido(portalURL, dominioOficial string) bool {
 // ErrCaptchaPendiente se retorna cuando se detecta un CAPTCHA y se requiere intervención humana (HU-26)
 var ErrCaptchaPendiente = errors.New("captcha_detectado_requiere_intervencion_humana")
 
+// ErrRFCSeleccionRequerida se retorna cuando hay múltiples RFCs y no hay uno principal configurado (HU-38)
+var ErrRFCSeleccionRequerida = errors.New("rfc_seleccion_requerida")
+
 // esErrorCaptcha verifica si un error indica la presencia de un CAPTCHA (HU-26)
 func esErrorCaptcha(err error) bool {
 	if err == nil {
@@ -502,6 +533,43 @@ func (s *FacturacionService) consultarEstatusSAT(rfcReceptor string) (string, er
 	// En MVP comercial, se consulta sin credenciales usando el servicio público del SAT
 	// Esta implementación es un esqueleto que debe conectarse al servicio real
 	return "Vigente", nil
+}
+
+// --- HU-38: Multi-RFC por cuenta ---
+
+// ListarRFCsEmisor lista todos los RFCs activos del usuario (HU-38)
+func (s *FacturacionService) ListarRFCsEmisor() ([]*domain.RFCEmisor, error) {
+	return s.rfcEmisorRepo.ListarRFCsPorTenant(s.tenantID)
+}
+
+// ObtenerRFCPrincipal obtiene el RFC principal/favorito del usuario (HU-38)
+func (s *FacturacionService) ObtenerRFCPrincipal() (*domain.RFCEmisor, error) {
+	return s.rfcEmisorRepo.ObtenerRFCPrincipal(s.tenantID)
+}
+
+// EstablecerRFCPrincipal marca un RFC como principal/favorito para el usuario (HU-38)
+func (s *FacturacionService) EstablecerRFCPrincipal(rfcID int64) error {
+	return s.rfcEmisorRepo.EstablecerRFCPrincipal(s.tenantID, rfcID)
+}
+
+// EstablecerRFCEmisorParaFactura establece el RFC emisor de una factura específica (HU-38)
+func (s *FacturacionService) EstablecerRFCEmisorParaFactura(facturaID int64, rfcID int64) error {
+	factura, err := s.facturaRepo.ObtenerFacturaPorID(facturaID, s.tenantID)
+	if err != nil {
+		return fmt.Errorf("factura no encontrada: %v", err)
+	}
+	// Verificar que el RFC exista y pertenezca al tenant
+	_, err = s.rfcEmisorRepo.ObtenerRFCEmisorPorID(rfcID, s.tenantID)
+	if err != nil {
+		return fmt.Errorf("RFC no encontrado: %v", err)
+	}
+	factura.RFCEmisorID = rfcID
+	return s.facturaRepo.GuardarFactura(factura)
+}
+
+// ObtenerRFCEmisorPorID obtiene un RFC por su ID (HU-38)
+func (s *FacturacionService) ObtenerRFCEmisorPorID(rfcID int64) (*domain.RFCEmisor, error) {
+	return s.rfcEmisorRepo.ObtenerRFCEmisorPorID(rfcID, s.tenantID)
 }
 
 // ObtenerComercioDetectado retorna el comercio detectado como nuevo, si existe

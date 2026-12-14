@@ -13,34 +13,38 @@ import (
 
 // OnboardingService implementa el caso de uso de configuración inicial (multiusuario)
 type OnboardingService struct {
-	usuarioRepo ports.UsuarioEmisorRepository
-	telegram    ports.TelegramService
-	drive       ports.DriveService
-	sheets      ports.SheetsService
-	llm         ports.LLMService
-	tenantID    int64
+	usuarioRepo   ports.UsuarioEmisorRepository
+	rfcEmisorRepo ports.RFCEmisorRepository // HU-38: multi-RFC
+	telegram      ports.TelegramService
+	drive         ports.DriveService
+	sheets        ports.SheetsService
+	llm           ports.LLMService
+	tenantID      int64
 }
 
 // NewOnboardingService crea una instancia del servicio de onboarding para un tenant
 func NewOnboardingService(
 	tenantID int64,
 	usuarioRepo ports.UsuarioEmisorRepository,
+	rfcEmisorRepo ports.RFCEmisorRepository, // HU-38
 	tg ports.TelegramService,
 	drive ports.DriveService,
 	sheets ports.SheetsService,
 	llm ports.LLMService,
 ) *OnboardingService {
 	return &OnboardingService{
-		usuarioRepo: usuarioRepo,
-		telegram:    tg,
-		drive:       drive,
-		sheets:      sheets,
-		llm:         llm,
-		tenantID:    tenantID,
+		usuarioRepo:   usuarioRepo,
+		rfcEmisorRepo: rfcEmisorRepo, // HU-38
+		telegram:      tg,
+		drive:         drive,
+		sheets:        sheets,
+		llm:           llm,
+		tenantID:      tenantID,
 	}
 }
 
 // ConfigurarUsuarioEmisor guarda los datos fiscales del usuario después de validarlos (HU-16, HU-21)
+// También crea automáticamente el primer RFCEmisor (HU-38)
 func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo string, chatID int64) error {
 	// Validar RFC mexicano (12 o 13 caracteres)
 	if !validarRFCMexicano(rfc) {
@@ -79,7 +83,110 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 	u.ChatID = chatID
 	u.FechaAlta = time.Now().Format("2006-01-02")
 
+	if err := s.usuarioRepo.GuardarUsuarioEmisor(u); err != nil {
+		return err
+	}
+
+	// Crear automáticamente el primer RFCEmisor como principal (HU-38)
+	if s.rfcEmisorRepo != nil {
+		fechaAlta := time.Now().Format("2006-01-02")
+		rfcEmisor := &domain.RFCEmisor{
+			TenantID:       s.tenantID,
+			RFC:            strings.TrimSpace(rfc),
+			Nombre:         strings.TrimSpace(nombre),
+			RegimenFiscal:  strings.TrimSpace(regimen),
+			CodigoPostal:   strings.TrimSpace(cp),
+			Correo:         strings.TrimSpace(correo),
+			EsPrincipal:    true, // El primer RFC es el principal por defecto
+			FechaAlta:      fechaAlta,
+			Activo:         true,
+		}
+		if err := s.rfcEmisorRepo.GuardarRFCEmisor(rfcEmisor); err != nil {
+			return err
+		}
+		// Vincular el RFC principal al usuario
+		u.RFCPrincipalID = rfcEmisor.ID
+	}
 	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// GuardarRFCEmisor guarda un nuevo RFC para el usuario (HU-38)
+func (s *OnboardingService) GuardarRFCEmisor(rfc, nombre, regimen, cp, correo string, esPrincipal bool) error {
+	if s.rfcEmisorRepo == nil {
+		return fmt.Errorf("RFCEmisorRepository no configurado")
+	}
+	if !validarRFCMexicano(rfc) {
+		return fmt.Errorf("RFC inválido: %s", rfc)
+	}
+	if !validarCP(cp) {
+		return fmt.Errorf("Código postal inválido: %s", cp)
+	}
+
+	fechaAlta := time.Now().Format("2006-01-02")
+	rfcEnt := &domain.RFCEmisor{
+		TenantID:       s.tenantID,
+		RFC:            strings.TrimSpace(rfc),
+		Nombre:         strings.TrimSpace(nombre),
+		RegimenFiscal:  strings.TrimSpace(regimen),
+		CodigoPostal:   strings.TrimSpace(cp),
+		Correo:         strings.TrimSpace(correo),
+		EsPrincipal:    esPrincipal,
+		FechaAlta:      fechaAlta,
+		Activo:         true,
+	}
+	if err := s.rfcEmisorRepo.GuardarRFCEmisor(rfcEnt); err != nil {
+		return err
+	}
+
+	// Si se marca como principal, actualizar el usuario
+	if esPrincipal {
+		u, err := s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
+		if err != nil {
+			return err
+		}
+		u.RFCPrincipalID = rfcEnt.ID
+		return s.usuarioRepo.GuardarUsuarioEmisor(u)
+	}
+	return nil
+}
+
+// ListarRFCsEmisor lista todos los RFCs activos del usuario (HU-38)
+func (s *OnboardingService) ListarRFCsEmisor() ([]*domain.RFCEmisor, error) {
+	if s.rfcEmisorRepo == nil {
+		return nil, fmt.Errorf("RFCEmisorRepository no configurado")
+	}
+	return s.rfcEmisorRepo.ListarRFCsPorTenant(s.tenantID)
+}
+
+// EstablecerRFCPrincipal marca un RFC como principal/favorito (HU-38)
+func (s *OnboardingService) EstablecerRFCPrincipal(rfcID int64) error {
+	if s.rfcEmisorRepo == nil {
+		return fmt.Errorf("RFCEmisorRepository no configurado")
+	}
+	if err := s.rfcEmisorRepo.EstablecerRFCPrincipal(s.tenantID, rfcID); err != nil {
+		return err
+	}
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
+	if err != nil {
+		return err
+	}
+	u.RFCPrincipalID = rfcID
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// EliminarRFCEmisor desactiva un RFC (soft delete) (HU-38)
+func (s *OnboardingService) EliminarRFCEmisor(rfcID int64) error {
+	if s.rfcEmisorRepo == nil {
+		return fmt.Errorf("RFCEmisorRepository no configurado")
+	}
+	rfc, err := s.rfcEmisorRepo.ObtenerRFCEmisorPorID(rfcID, s.tenantID)
+	if err != nil {
+		return fmt.Errorf("RFC no encontrado: %v", err)
+	}
+	if rfc.EsPrincipal {
+		return fmt.Errorf("no se puede eliminar el RFC principal. Cambie primero el RFC principal a otro")
+	}
+	return s.rfcEmisorRepo.EliminarRFCEmisor(rfcID, s.tenantID)
 }
 
 // AceptarPrivacidad registra el consentimiento de privacidad del usuario (HU-22)

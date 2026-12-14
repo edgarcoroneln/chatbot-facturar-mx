@@ -32,6 +32,8 @@ const (
 	EstadoEsperaPortalComercio EstadoUsuario = "espera_portal_comercio"
 	EstadoEsperaCredencialesComercio EstadoUsuario = "espera_credenciales_comercio"
 	EstadoEsperaCaptcha          EstadoUsuario = "espera_captcha"
+	EstadoEsperaAgregarRFC       EstadoUsuario = "espera_agregar_rfc"
+	EstadoEsperaSeleccionRFC     EstadoUsuario = "espera_seleccion_rfc"
 )
 
 // Bot implementa el bot de Telegram con polling y botones inline (multiusuario)
@@ -48,11 +50,18 @@ type Bot struct {
 	rateLimiter         *RateLimiter                            // rate limiting por usuario (V-04)
 	seguridadMu         sync.Mutex                              // protege chatIDsAutorizados
 	captchaPendiente    map[int64]*captchaPendienteData         // comercio y factura pendientes de resolver CAPTCHA (HU-26)
+	rfcSeleccionPendiente map[int64]*rfcSeleccionPendienteData // factura pendiente de seleccion RFC (HU-38)
 }
 
 // captchaPendienteData almacena los datos necesarios para retomar la facturación tras resolver el CAPTCHA
 type captchaPendienteData struct {
 	comercio *domain.Comercio
+	factura  *domain.Factura
+	chatID   int64
+}
+
+// rfcSeleccionPendienteData almacena la factura pendiente de seleccionar un RFC emisor (HU-38)
+type rfcSeleccionPendienteData struct {
 	factura  *domain.Factura
 	chatID   int64
 }
@@ -124,6 +133,7 @@ func NewBot(token, mode string) (*Bot, error) {
 		chatIDsAutorizados: make(map[int64]bool),
 		rateLimiter:        NewRateLimiter(30, time.Minute), // 30 mensajes por minuto por usuario
 		captchaPendiente:   make(map[int64]*captchaPendienteData),
+		rfcSeleccionPendiente: make(map[int64]*rfcSeleccionPendienteData),
 	}, nil
 }
 
@@ -503,6 +513,12 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message, facturacionSvc *services.Fac
 		b.cmdBorrarCuenta(chatID, onboardingSvc, tenantID)
 	case "plan":
 		b.cmdPlan(chatID, onboardingSvc, tenantID)
+	case "agregar_rfc":
+		b.cmdAgregarRFC(chatID, onboardingSvc, tenantID)
+	case "rfc_principal":
+		b.cmdRFCPrincipal(chatID, onboardingSvc, facturacionSvc, textoComando(msg))
+	case "eliminar_rfc":
+		b.cmdEliminarRFC(chatID, onboardingSvc, textoComando(msg))
 	default:
 		b.EnviarMensajeConBotones(chatID,
 			"❓ Comando no reconocido. Usa los botones del menú o /start.",
@@ -1001,6 +1017,175 @@ func (b *Bot) cmdMisRFCs(chatID int64, facturacionSvc *services.FacturacionServi
 	b.EnviarMensajeConBotones(chatID, texto, botones)
 }
 
+// textoComando extrae el argumento de texto de un comando (ej: "/rfc_principal 3" -> "3")
+func textoComando(msg *tgbotapi.Message) string {
+	texto := msg.Text
+	partes := strings.Fields(texto)
+	if len(partes) > 1 {
+		return partes[1]
+	}
+	return ""
+}
+
+// cmdAgregarRFC inicia el flujo para registrar un nuevo RFC (HU-38)
+func (b *Bot) cmdAgregarRFC(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64) {
+	b.setEstadoUsuario(chatID, EstadoEsperaAgregarRFC)
+	b.setDatoUsuario(chatID, "paso_rfc", "1")
+	texto := `
+🆔 *Registrar nuevo RFC*
+
+Ingresa tu RFC (con homoclave, 12 o 13 caracteres):
+Ejemplo: ` + "`XEXX010101000`" + `
+`
+	b.EnviarMensaje(chatID, texto)
+}
+
+// cmdRFCPrincipal establece un RFC como principal/favorito (HU-38)
+// Uso: /rfc_principal <id>
+func (b *Bot) cmdRFCPrincipal(chatID int64, onboardingSvc *services.OnboardingService, facturacionSvc *services.FacturacionService, rfcIDStr string) {
+	if rfcIDStr == "" {
+		b.EnviarMensaje(chatID, "⚠️ Uso: /rfc_principal <id>\nUsa /mis_rfcs para ver la lista de RFCs y sus IDs.")
+		return
+	}
+	var rfcID int64
+	_, err := fmt.Scanf(rfcIDStr, &rfcID)
+	if err != nil {
+		b.EnviarMensaje(chatID, "⚠️ ID de RFC inválido. Usa un número entero.")
+		return
+	}
+	if err := onboardingSvc.EstablecerRFCPrincipal(rfcID); err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error: %s", err.Error()))
+		return
+	}
+	b.EnviarMensaje(chatID, "✅ RFC configurado como principal/favorito.")
+	b.enviarMenuPrincipal(chatID)
+}
+
+// cmdEliminarRFC elimina (desactiva) un RFC (HU-38)
+// Uso: /eliminar_rfc <id>
+func (b *Bot) cmdEliminarRFC(chatID int64, onboardingSvc *services.OnboardingService, rfcIDStr string) {
+	if rfcIDStr == "" {
+		b.EnviarMensaje(chatID, "⚠️ Uso: /eliminar_rfc <id>\nUsa /mis_rfcs para ver la lista de RFCs y sus IDs.")
+		return
+	}
+	var rfcID int64
+	_, err := fmt.Scanf(rfcIDStr, &rfcID)
+	if err != nil {
+		b.EnviarMensaje(chatID, "⚠️ ID de RFC inválido. Usa un número entero.")
+		return
+	}
+	if err := onboardingSvc.EliminarRFCEmisor(rfcID); err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error: %s", err.Error()))
+		return
+	}
+	b.EnviarMensaje(chatID, "✅ RFC eliminado correctamente.")
+	b.enviarMenuPrincipal(chatID)
+}
+
+// procesarAgregarRFC maneja el flujo paso a paso para registrar un nuevo RFC (HU-38)
+func (b *Bot) procesarAgregarRFC(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64) {
+	paso := b.getDatoUsuario(chatID, "paso_rfc")
+
+	switch paso {
+	case "1":
+		// Esperando RFC
+		if !validarRFCMexicano(texto) {
+			b.EnviarMensaje(chatID, "❌ RFC inválido. Debe tener 12 o 13 caracteres.")
+			return
+		}
+		b.setDatoUsuario(chatID, "rfc_nuevo", texto)
+		b.setDatoUsuario(chatID, "paso_rfc", "2")
+		b.EnviarMensaje(chatID, "Ingresa el nombre o razón social:")
+
+	case "2":
+		// Esperando nombre
+		b.setDatoUsuario(chatID, "nombre_nuevo", texto)
+		b.setDatoUsuario(chatID, "paso_rfc", "3")
+		b.EnviarMensaje(chatID, "Ingresa el régimen fiscal (ej: 601):")
+
+	case "3":
+		// Esperando régimen
+		b.setDatoUsuario(chatID, "regimen_nuevo", texto)
+		b.setDatoUsuario(chatID, "paso_rfc", "4")
+		b.EnviarMensaje(chatID, "Ingresa el código postal (5 dígitos):")
+
+	case "4":
+		// Esperando CP
+		if !validarCP(texto) {
+			b.EnviarMensaje(chatID, "❌ Código postal inválido. Debe ser 5 dígitos.")
+			return
+		}
+		b.setDatoUsuario(chatID, "cp_nuevo", texto)
+		b.setDatoUsuario(chatID, "paso_rfc", "5")
+		b.EnviarMensaje(chatID, "Ingresa el correo electrónico:")
+
+	case "5":
+		// Esperando correo
+		b.setDatoUsuario(chatID, "correo_nuevo", texto)
+		b.setDatoUsuario(chatID, "paso_rfc", "6")
+		texto := `
+¿Marcar este RFC como principal/favorito?
+Responde con "sí" o "no".`
+		b.EnviarMensaje(chatID, texto)
+
+	case "6":
+		// Esperando confirmación de principal
+		esPrincipal := strings.ToLower(strings.TrimSpace(texto)) == "sí" || strings.ToLower(strings.TrimSpace(texto)) == "si"
+
+		rfc := b.getDatoUsuario(chatID, "rfc_nuevo")
+		nombre := b.getDatoUsuario(chatID, "nombre_nuevo")
+		regimen := b.getDatoUsuario(chatID, "regimen_nuevo")
+		cp := b.getDatoUsuario(chatID, "cp_nuevo")
+		correo := b.getDatoUsuario(chatID, "correo_nuevo")
+
+		if err := onboardingSvc.GuardarRFCEmisor(rfc, nombre, regimen, cp, correo, esPrincipal); err != nil {
+			b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error: %s", err.Error()))
+			return
+		}
+
+		b.limpiarDatosUsuario(chatID)
+		b.EnviarMensaje(chatID, "✅ RFC registrado correctamente.")
+		if esPrincipal {
+			b.EnviarMensaje(chatID, "⭐ Este RFC se ha marcado como principal/favorito.")
+		}
+		b.enviarMenuPrincipal(chatID)
+	}
+}
+
+// procesarSeleccionRFC maneja la selección de un RFC cuando hay múltiples (HU-38)
+func (b *Bot) procesarSeleccionRFC(chatID int64, texto string, facturacionSvc *services.FacturacionService) {
+	// El usuario responde con el número del RFC (1-based)
+	var indice int
+	_, err := fmt.Scanf(texto, &indice)
+	if err != nil || indice < 1 {
+		b.EnviarMensaje(chatID, "⚠️ Responde con el número del RFC (ej: 1, 2, 3).")
+		return
+	}
+
+	rfcs, err := facturacionSvc.ListarRFCsEmisor()
+	if err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo RFCs: %s", err.Error()))
+		return
+	}
+
+	if indice > len(rfcs) {
+		b.EnviarMensaje(chatID, "⚠️ Número de RFC fuera de rango.")
+		return
+	}
+
+	rfcSeleccionado := rfcs[indice-1]
+
+	// Establecer como principal
+	if err := facturacionSvc.EstablecerRFCPrincipal(rfcSeleccionado.ID); err != nil {
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error: %s", err.Error()))
+		return
+	}
+
+	b.setEstadoUsuario(chatID, EstadoInicial)
+	b.EnviarMensaje(chatID, fmt.Sprintf("✅ RFC %s configurado como principal. Ahora envía nuevamente la foto de tu ticket para facturar.", rfcSeleccionado.RFC))
+	b.enviarMenuPrincipal(chatID)
+}
+
 // btnAceptarPrivacidad registra el consentimiento de privacidad (HU-22)
 func (b *Bot) btnAceptarPrivacidad(chatID int64, onboardingSvc *services.OnboardingService, userChatID int64) {
 	err := onboardingSvc.AceptarPrivacidad(userChatID)
@@ -1065,6 +1250,30 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message, facturacionSvc *services.Factur
 		if errors.Is(err, services.ErrCaptchaPendiente) {
 			b.setEstadoUsuario(chatID, EstadoEsperaCaptcha)
 			b.EnviarMensaje(chatID, "📋 Esperando tu respuesta con la solución del CAPTCHA. Envía el texto del CAPTCHA como respuesta a este mensaje.")
+			return
+		}
+		// Detectar si requiere selección de RFC (HU-38)
+		if errors.Is(err, services.ErrRFCSeleccionRequerida) {
+			rfcs, errList := facturacionSvc.ListarRFCsEmisor()
+			if errList != nil {
+				b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo RFCs: %s", errList.Error()))
+				return
+			}
+			if len(rfcs) == 0 {
+				b.EnviarMensaje(chatID, "⚠️ No tienes RFCs registrados. Usa /agregar_rfc para registrar uno.")
+				return
+			}
+			b.setEstadoUsuario(chatID, EstadoEsperaSeleccionRFC)
+			texto := "🆔 *Selecciona un RFC para facturar:*\n\nResponde con el número del RFC que deseas usar:\n\n"
+			for i, r := range rfcs {
+				principal := ""
+				if r.EsPrincipal {
+					principal = " ⭐ (PRINCIPAL)"
+				}
+				texto += fmt.Sprintf("%d. %s - %s%s\n", i+1, r.RFC, r.Nombre, principal)
+			}
+			texto += "\nEjemplo: responde '1' para usar el primer RFC."
+			b.EnviarMensaje(chatID, texto)
 			return
 		}
 		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error procesando ticket: %s", err.Error()))
@@ -1188,6 +1397,12 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 		return
 	case EstadoEsperaCaptcha:
 		b.procesarRespuestaCaptcha(chatID, texto, facturacionSvc)
+		return
+	case EstadoEsperaSeleccionRFC:
+		b.procesarSeleccionRFC(chatID, texto, facturacionSvc)
+		return
+	case EstadoEsperaAgregarRFC:
+		b.procesarAgregarRFC(chatID, texto, onboardingSvc, tenantID)
 		return
 	}
 
@@ -1584,4 +1799,18 @@ func (b *Bot) setDatoUsuario(chatID int64, clave, valor string) {
 func (b *Bot) limpiarDatosUsuario(chatID int64) {
 	delete(b.datosUsuario, chatID)
 	b.estadosUsuarios[chatID] = EstadoInicial
+}
+
+// validarCP valida que el código postal sea 5 dígitos (duplicado de services.validarCP para uso local)
+func validarCP(texto string) bool {
+	texto = strings.TrimSpace(texto)
+	if len(texto) != 5 {
+		return false
+	}
+	for _, c := range texto {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

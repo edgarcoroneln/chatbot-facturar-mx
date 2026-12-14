@@ -27,4 +27,5 @@ type Factura struct {
 	UsoCFDI        string // uso de CFDI (HU-30)
 	EstatusSAT     string // estatus consultado en el SAT (HU-29)
 	UUID           string // UUID del CFDI (HU-35)
+	RFCEmisorID    int64  // ID del RFCEmisor usado para esta factura (HU-38)
 }

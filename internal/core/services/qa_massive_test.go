@@ -193,7 +193,7 @@ func TestMassive_HU08_Reintentos_DosFallos(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockPlaywright.SetResultado(nil, nil, errors.New("fallo simulado"))
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
+		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
@@ -244,7 +244,7 @@ func TestMassive_HU08_Reintentos_ExitoEnSegundoIntento(t *testing.T) {
 			mockPlaywright.SetResultado([]byte("<xml/>"), []byte("%PDF"), nil)
 		}
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
+		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
@@ -370,7 +370,7 @@ func TestMassive_HU19_Telegram_EstadosUsuario(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	// Verificar que el servicio se crea correctamente con mocks
@@ -404,7 +404,7 @@ func TestMassive_HU09_Correo_EnviarSolicitud(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockLlm := NewMockLLMService()
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
+		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		correo := "tienda" + string(rune('0'+i%10)) + "@email.com"
@@ -438,7 +438,7 @@ func TestMassive_HU14_ReporteDiario(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockLlm := NewMockLLMService()
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
+		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)

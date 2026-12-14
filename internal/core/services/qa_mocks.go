@@ -260,6 +260,117 @@ func (m *MockUsuarioEmisorRepository) ObtenerTenantPorChatID(chatID int64) (int6
 	return m.usuario.TenantID, nil
 }
 
+// --- MockRFCEmisorRepository (HU-38: Multi-RFC) ---
+type MockRFCEmisorRepository struct {
+	mu             sync.Mutex
+	rfcs           map[int64]*domain.RFCEmisor
+	nextID         int64
+	guardarCalled  int
+	obtenerCalled  int
+	listarCalled   int
+	guardarErr     error
+	obtenerErr     error
+	listarErr      error
+}
+
+func NewMockRFCEmisorRepository() *MockRFCEmisorRepository {
+	return &MockRFCEmisorRepository{
+		rfcs:   make(map[int64]*domain.RFCEmisor),
+		nextID: 1,
+	}
+}
+
+func (m *MockRFCEmisorRepository) GuardarRFCEmisor(r *domain.RFCEmisor) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardarCalled++
+	if m.guardarErr != nil {
+		return m.guardarErr
+	}
+	if r.ID > 0 && m.rfcs[r.ID] != nil {
+		m.rfcs[r.ID] = r
+		return nil
+	}
+	r.ID = m.nextID
+	m.nextID++
+	m.rfcs[r.ID] = r
+	return nil
+}
+
+func (m *MockRFCEmisorRepository) ObtenerRFCEmisorPorID(id int64, tenantID int64) (*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.obtenerCalled++
+	if m.obtenerErr != nil {
+		return nil, m.obtenerErr
+	}
+	r, ok := m.rfcs[id]
+	if !ok || r.TenantID != tenantID {
+		return nil, fmt.Errorf("RFC %d no encontrado para tenant %d", id, tenantID)
+	}
+	return r, nil
+}
+
+func (m *MockRFCEmisorRepository) ListarRFCsPorTenant(tenantID int64) ([]*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listarCalled++
+	if m.listarErr != nil {
+		return nil, m.listarErr
+	}
+	var result []*domain.RFCEmisor
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID && r.Activo {
+			result = append(result, r)
+		}
+	}
+	return result, nil
+}
+
+func (m *MockRFCEmisorRepository) ObtenerRFCPrincipal(tenantID int64) (*domain.RFCEmisor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID && r.EsPrincipal && r.Activo {
+			return r, nil
+		}
+	}
+	return nil, fmt.Errorf("no se encontró RFC principal para tenant %d", tenantID)
+}
+
+func (m *MockRFCEmisorRepository) EstablecerRFCPrincipal(tenantID int64, rfcID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Quitar principal a todos
+	for _, r := range m.rfcs {
+		if r.TenantID == tenantID {
+			r.EsPrincipal = false
+		}
+	}
+	// Marcar el seleccionado
+	r, ok := m.rfcs[rfcID]
+	if !ok || r.TenantID != tenantID || !r.Activo {
+		return fmt.Errorf("RFC %d no encontrado o no activo para tenant %d", rfcID, tenantID)
+	}
+	r.EsPrincipal = true
+	return nil
+}
+
+func (m *MockRFCEmisorRepository) EliminarRFCEmisor(id int64, tenantID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rfcs[id]
+	if !ok || r.TenantID != tenantID {
+		return fmt.Errorf("RFC %d no encontrado para tenant %d", id, tenantID)
+	}
+	if r.EsPrincipal {
+		return fmt.Errorf("no se puede eliminar el RFC principal")
+	}
+	r.Activo = false
+	r.FechaBaja = time.Now().Format("2006-01-02")
+	return nil
+}
+
 // ============================================================================
 // MOCKS PARA SERVICIOS EXTERNOS
 // ============================================================================

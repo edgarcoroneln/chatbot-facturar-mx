@@ -30,7 +30,7 @@ func nuevoServicioMVP(t *testing.T) (*FacturacionService, *MockFacturaRepository
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 
-	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	return svc, mockRepo, mockComercioRepo, mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm, mockSmtp, mockPlaywright
@@ -578,6 +578,209 @@ func TestSimulado_Captcha_SinPendiente(t *testing.T) {
 		t.Fatal("esperaba error: no hay CAPTCHA pendiente")
 	}
 	t.Log("CAPTCHA PASS: error cuando no hay CAPTCHA pendiente")
+}
+
+// ---------- CICLO 6C: MULTI-RFC (HU-38) ----------
+
+func TestSimulado_MultiRFC_RegistrarVariosRFCs(t *testing.T) {
+	mockRepo := NewMockFacturaRepository()
+	mockComercioRepo := NewMockComercioRepository()
+	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
+	mockRFCRepo := NewMockRFCEmisorRepository()
+	mockTelegram := NewMockTelegramService()
+	mockDrive := NewMockDriveService(true)
+	mockSheets := NewMockSheetsService(true)
+	mockLlm := NewMockLLMService()
+	mockSmtp := NewMockCorreoService()
+	mockPlaywright := NewMockPlaywrightService()
+
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, mockRFCRepo,
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
+	_ = svc
+
+	onbSvc := NewOnboardingService(0, mockUsuarioRepo, mockRFCRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+
+	// Registrar primer RFC (se convierte en principal automáticamente)
+	err := onbSvc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com", 12345)
+	if err != nil {
+		t.Fatalf("no esperaba error al configurar usuario: %v", err)
+	}
+
+	// Registrar segundo RFC
+	err = onbSvc.GuardarRFCEmisor("ABC123456789", "Juan Perez Negocio", "603", "06500", "negocio@email.com", false)
+	if err != nil {
+		t.Fatalf("no esperaba error al guardar segundo RFC: %v", err)
+	}
+
+	// Verificar que hay 2 RFCs
+	rfcs, err := onbSvc.ListarRFCsEmisor()
+	if err != nil {
+		t.Fatalf("no esperaba error al listar RFCs: %v", err)
+	}
+	if len(rfcs) != 2 {
+		t.Fatalf("esperaba 2 RFCs, obtuvo %d", len(rfcs))
+	}
+
+	// Verificar que el primero es principal
+	principal, err := onbSvc.rfcEmisorRepo.ObtenerRFCPrincipal(0)
+	if err != nil {
+		t.Fatalf("no debería haber error al obtener RFC principal: %v", err)
+	}
+	if principal.RFC != "XEXX010101000" {
+		t.Fatalf("el RFC principal debería ser XEXX010101000, obtuvo %s", principal.RFC)
+	}
+
+	t.Log("MULTI-RFC PASS: se registraron múltiples RFCs correctamente")
+}
+
+func TestSimulado_MultiRFC_EstablecerPrincipal(t *testing.T) {
+	mockRepo := NewMockFacturaRepository()
+	mockComercioRepo := NewMockComercioRepository()
+	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
+	mockRFCRepo := NewMockRFCEmisorRepository()
+	mockTelegram := NewMockTelegramService()
+	mockDrive := NewMockDriveService(true)
+	mockSheets := NewMockSheetsService(true)
+	mockLlm := NewMockLLMService()
+	mockSmtp := NewMockCorreoService()
+	mockPlaywright := NewMockPlaywrightService()
+
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, mockRFCRepo,
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
+	_ = svc
+
+	onbSvc := NewOnboardingService(0, mockUsuarioRepo, mockRFCRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+
+	// Configurar usuario con primer RFC
+	err := onbSvc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com", 12345)
+	if err != nil {
+		t.Fatalf("no esperaba error: %v", err)
+	}
+
+	// Registrar segundo RFC
+	err = onbSvc.GuardarRFCEmisor("ABC123456789", "Juan Perez Negocio", "603", "06500", "negocio@email.com", false)
+	if err != nil {
+		t.Fatalf("no esperaba error: %v", err)
+	}
+
+	// Cambiar el RFC principal al segundo
+	rfcs, _ := onbSvc.ListarRFCsEmisor()
+	var segundoRFCID int64
+	for _, r := range rfcs {
+		if r.RFC == "ABC123456789" {
+			segundoRFCID = r.ID
+		}
+	}
+	if segundoRFCID == 0 {
+		t.Fatal("no se encontró el segundo RFC")
+	}
+
+	err = onbSvc.EstablecerRFCPrincipal(segundoRFCID)
+	if err != nil {
+		t.Fatalf("no esperaba error al establecer RFC principal: %v", err)
+	}
+
+	// Verificar que el nuevo principal es el segundo RFC
+	principal, err := onbSvc.rfcEmisorRepo.ObtenerRFCPrincipal(0)
+	if err != nil {
+		t.Fatalf("no debería haber error: %v", err)
+	}
+	if principal.RFC != "ABC123456789" {
+		t.Fatalf("el RFC principal debería ser ABC123456789, obtuvo %s", principal.RFC)
+	}
+
+	t.Log("MULTI-RFC PASS: se cambió el RFC principal correctamente")
+}
+
+func TestSimulado_MultiRFC_NoPuedeEliminarPrincipal(t *testing.T) {
+	mockRepo := NewMockFacturaRepository()
+	mockComercioRepo := NewMockComercioRepository()
+	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
+	mockRFCRepo := NewMockRFCEmisorRepository()
+	mockTelegram := NewMockTelegramService()
+	mockDrive := NewMockDriveService(true)
+	mockSheets := NewMockSheetsService(true)
+	mockLlm := NewMockLLMService()
+	mockSmtp := NewMockCorreoService()
+	mockPlaywright := NewMockPlaywrightService()
+
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, mockRFCRepo,
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
+	_ = svc
+
+	onbSvc := NewOnboardingService(0, mockUsuarioRepo, mockRFCRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+
+	// Configurar usuario con primer RFC (se convierte en principal)
+	err := onbSvc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com", 12345)
+	if err != nil {
+		t.Fatalf("no esperaba error: %v", err)
+	}
+
+	// Intentar eliminar el RFC principal
+	rfcs, _ := onbSvc.ListarRFCsEmisor()
+	if len(rfcs) == 0 {
+		t.Fatal("debería haber al menos un RFC")
+	}
+
+	err = onbSvc.EliminarRFCEmisor(rfcs[0].ID)
+	if err == nil {
+		t.Fatal("esperaba error al intentar eliminar el RFC principal")
+	}
+
+	t.Log("MULTI-RFC PASS: no se puede eliminar el RFC principal")
+}
+
+func TestSimulado_MultiRFC_EliminarRFCNoPrincipal(t *testing.T) {
+	mockRepo := NewMockFacturaRepository()
+	mockComercioRepo := NewMockComercioRepository()
+	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
+	mockRFCRepo := NewMockRFCEmisorRepository()
+	mockTelegram := NewMockTelegramService()
+	mockDrive := NewMockDriveService(true)
+	mockSheets := NewMockSheetsService(true)
+	mockLlm := NewMockLLMService()
+	mockSmtp := NewMockCorreoService()
+	mockPlaywright := NewMockPlaywrightService()
+
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, mockRFCRepo,
+		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
+	_ = svc
+
+	onbSvc := NewOnboardingService(0, mockUsuarioRepo, mockRFCRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+
+	// Configurar usuario con primer RFC (se convierte en principal)
+	err := onbSvc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com", 12345)
+	if err != nil {
+		t.Fatalf("no esperaba error: %v", err)
+	}
+
+	// Registrar segundo RFC (no principal)
+	err = onbSvc.GuardarRFCEmisor("ABC123456789", "Juan Perez Negocio", "603", "06500", "negocio@email.com", false)
+	if err != nil {
+		t.Fatalf("no esperaba error: %v", err)
+	}
+
+	// Eliminar el segundo RFC (no principal)
+	rfcs, _ := onbSvc.ListarRFCsEmisor()
+	var segundoRFCID int64
+	for _, r := range rfcs {
+		if r.RFC == "ABC123456789" {
+			segundoRFCID = r.ID
+		}
+	}
+
+	err = onbSvc.EliminarRFCEmisor(segundoRFCID)
+	if err != nil {
+		t.Fatalf("no esperaba error al eliminar RFC no principal: %v", err)
+	}
+
+	// Verificar que solo queda uno
+	rfcs2, _ := onbSvc.ListarRFCsEmisor()
+	if len(rfcs2) != 1 {
+		t.Fatalf("esperaba 1 RFC después de eliminar, obtuvo %d", len(rfcs2))
+	}
+
+	t.Log("MULTI-RFC PASS: se eliminó el RFC no principal correctamente")
 }
 
 // ---------- CICLO 7: UAT SIMULADO ----------
