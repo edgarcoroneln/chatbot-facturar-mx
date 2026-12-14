@@ -363,6 +363,8 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		b.cmdComercios(chatID, facturacionSvc)
 	case "btn_ayuda":
 		b.cmdAyuda(chatID)
+	case "btn_mis_rfcs":
+		b.cmdMisRFCs(chatID, facturacionSvc, onboardingSvc, tenantID)
 	case "btn_facturar":
 		b.btnFacturar(chatID, onboardingSvc)
 	case "btn_drive":
@@ -380,7 +382,7 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 	}
 }
 
-// enviarMenuPrincipal muestra el menú principal con botones grandes y claros
+// enviarMenuPrincipal muestra el menú principal con botones grandes y claros (una opción por fila para evitar truncamiento)
 func (b *Bot) enviarMenuPrincipal(chatID int64) {
 	texto := `
 🤖 *Asistente de Facturación CFDI*
@@ -402,11 +404,16 @@ Selecciona una opción:
 			tgbotapi.NewInlineKeyboardButtonData("📷 4. Facturar un ticket", "btn_facturar"),
 		},
 		{
-			tgbotapi.NewInlineKeyboardButtonData("☁️ 5. Configurar Google Drive", "btn_drive"),
-			tgbotapi.NewInlineKeyboardButtonData("📋 6. Configurar Google Sheets", "btn_sheets"),
+			tgbotapi.NewInlineKeyboardButtonData("🆔 5. Mis RFCs (multi-RFC)", "btn_mis_rfcs"),
 		},
 		{
-			tgbotapi.NewInlineKeyboardButtonData("❓ Ayuda", "btn_ayuda"),
+			tgbotapi.NewInlineKeyboardButtonData("☁️ 6. Configurar Google Drive", "btn_drive"),
+		},
+		{
+			tgbotapi.NewInlineKeyboardButtonData("📋 7. Configurar Google Sheets", "btn_sheets"),
+		},
+		{
+			tgbotapi.NewInlineKeyboardButtonData("❓ 8. Ayuda", "btn_ayuda"),
 		},
 	}
 
@@ -965,6 +972,35 @@ Para contratar un plan, contacta al administrador.
 	b.EnviarMensajeConBotones(chatID, texto, botones)
 }
 
+// cmdMisRFCs muestra los RFCs registrados por el usuario (HU-38)
+func (b *Bot) cmdMisRFCs(chatID int64, facturacionSvc *services.FacturacionService, onboardingSvc *services.OnboardingService, tenantID int64) {
+	usuario, err := onboardingSvc.ObtenerUsuarioEmisor()
+	if err != nil {
+		b.EnviarMensaje(chatID, "⚠️ No se pudo obtener tu información fiscal.")
+		return
+	}
+
+	texto := fmt.Sprintf(`
+🆔 *Tus RFCs registrados*
+
+• RFC principal: %s
+• Nombre: %s
+
+*Puedes registrar múltiples RFC (negocio, personal, familia, etc.) y marcar uno como favorito/principal.*
+*El sistema usará automáticamente tu RFC principal al facturar, salvo que elijas otro.*
+
+*Próximamente:* agregar, editar y eliminar RFCs desde este menú.
+`,
+		usuario.RFC, usuario.Nombre,
+	)
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
+
 // btnAceptarPrivacidad registra el consentimiento de privacidad (HU-22)
 func (b *Bot) btnAceptarPrivacidad(chatID int64, onboardingSvc *services.OnboardingService, userChatID int64) {
 	err := onboardingSvc.AceptarPrivacidad(userChatID)
@@ -1199,10 +1235,18 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 	b.enviarMenuPrincipal(chatID)
 }
 
-// esPreguntaDeAyuda detecta si el usuario pregunta qué puede hacer el bot
+// esPreguntaDeAyuda detecta si el usuario pregunta qué puede hacer el bot (ampliada para lenguaje natural)
 func (b *Bot) esPreguntaDeAyuda(texto string) bool {
 	textoLower := strings.ToLower(texto)
-	palabrasClave := []string{"ayuda", "ayudar", "que puedes", "qué puedes", "que haces", "qué haces", "funciones", "qué hacer", "que hacer", "menu", "menú", "opciones", "start", "iniciar", "hola", "buenos", "buenas", "saludo"}
+	palabrasClave := []string{
+		"ayuda", "ayudar", "que puedes", "qué puedes", "que haces", "qué haces",
+		"funciones", "qué hacer", "que hacer", "menu", "menú", "opciones",
+		"start", "iniciar", "hola", "buenos", "buenas", "saludo",
+		"cómo me puedes ayudar", "como me puedes ayudar", "cómo me ayudas",
+		"para qué sirves", "para que sirves", "qué haces exactamente",
+		"tus funciones", "tus capacidades", "qué servicios ofreces",
+		"ayúdame", "ayudame", "soporte", "asistencia",
+	}
 	for _, palabra := range palabrasClave {
 		if strings.Contains(textoLower, palabra) {
 			return true
@@ -1230,9 +1274,16 @@ func (b *Bot) generarRespuestaPersonal(texto string) string {
 		return "Que tenga un excelente día. Quedo atento cuando necesite facturar nuevamente."
 	}
 
-	// Preguntas sobre qué hace el bot / ayuda
-	if b.esPreguntaDeAyuda(texto) {
-		return "Con gusto le explico. Soy un asistente especializado en facturación CFDI (México). Puedo ayudarle a:\n\n1. Configurar sus datos fiscales (RFC, nombre, régimen, código postal).\n2. Facturar tickets y facturas de forma autónoma navegando los portales de los comercios.\n3. Descargar y organizar sus XML y PDF en Google Drive.\n4. Registrar cada factura en Google Sheets.\n5. Enviar solicitudes de factura por correo electrónico cuando el comercio no tiene portal.\n6. Enviarle un reporte ejecutivo diario de sus facturas.\n\nSeleccione una opción del menú para comenzar."
+	// Preguntas sobre qué hace el bot / ayuda (ampliada para lenguaje natural)
+	if strings.Contains(textoLower, "cómo me puedes ayudar") || strings.Contains(textoLower, "como me puedes ayudar") ||
+		strings.Contains(textoLower, "cómo me ayudas") || strings.Contains(textoLower, "como me ayudas") ||
+		strings.Contains(textoLower, "qué haces") || strings.Contains(textoLower, "que haces") ||
+		strings.Contains(textoLower, "para qué sirves") || strings.Contains(textoLower, "para que sirves") ||
+		strings.Contains(textoLower, "tus funciones") || strings.Contains(textoLower, "tus capacidades") ||
+		strings.Contains(textoLower, "qué servicios ofreces") || strings.Contains(textoLower, "qué servicios ofrece") ||
+		strings.Contains(textoLower, "ayúdame") || strings.Contains(textoLower, "ayudame") ||
+		b.esPreguntaDeAyuda(texto) {
+		return "Con gusto le explico. Soy un asistente especializado en facturación CFDI (México). Puedo ayudarle a:\n\n1. Configurar sus datos fiscales (RFC, nombre, régimen, código postal) y gestionar múltiples RFC (negocio, personal, etc.).\n2. Facturar tickets y facturas de forma autónoma navegando los portales de los comercios.\n3. Descargar y organizar sus XML y PDF en Google Drive, con estructura por año/mes/RFC.\n4. Registrar cada factura en Google Sheets con estatus, forma de pago y vínculos a Drive.\n5. Enviar solicitudes de factura por correo electrónico cuando el comercio no tiene portal.\n6. Enviarle un reporte ejecutivo diario de sus facturas a las 23:59 (CDMX).\n7. Gestionar múltiples RFC con uno favorito/principal para facturar más rápido.\n\nSeleccione una opción del menú para comenzar."
 	}
 
 	// Preguntas sobre el nombre/identidad del bot
@@ -1243,6 +1294,14 @@ func (b *Bot) generarRespuestaPersonal(texto string) string {
 	// Preguntas sobre precio/costo
 	if strings.Contains(textoLower, "cuesta") || strings.Contains(textoLower, "precio") || strings.Contains(textoLower, "costo") || strings.Contains(textoLower, "gratis") || strings.Contains(textoLower, "pagar") {
 		return "El sistema está diseñado para operar con costo mínimo, utilizando modelos de lenguaje locales para la mayoría de las tareas y reservando modelos de frontera solo cuando es estrictamente necesario. Quedo a su disposición para configurarlo según sus necesidades."
+	}
+
+	// Preguntas sobre RFC y multi-RFC
+	if strings.Contains(textoLower, "varios rfc") || strings.Contains(textoLower, "múltiples rfc") || strings.Contains(textoLower, "varios rfc") ||
+		strings.Contains(textoLower, "rfc favorito") || strings.Contains(textoLower, "rfc principal") ||
+		strings.Contains(textoLower, "mi rfc") || strings.Contains(textoLower, "mis rfc") ||
+		strings.Contains(textoLower, "registrar rfc") {
+		return "Sí, puede registrar múltiples RFC (por ejemplo, uno para su negocio y otro personal) y marcar uno como favorito/principal. El sistema usará automáticamente su RFC principal al facturar, pero puede cambiarlo en cualquier momento desde el menú con la opción 'Mis RFCs'."
 	}
 
 	return ""

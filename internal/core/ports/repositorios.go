@@ -33,3 +33,13 @@ type UsuarioEmisorRepository interface {
 	ObtenerUsuarioPorChatID(chatID int64) (*domain.UsuarioEmisor, error)
 	ObtenerTenantPorChatID(chatID int64) (int64, error)
 }
+
+// RFCEmisorRepository define el contrato para múltiples RFC por usuario (HU-38)
+type RFCEmisorRepository interface {
+	GuardarRFCEmisor(r *domain.RFCEmisor) error
+	ObtenerRFCEmisorPorID(id int64, tenantID int64) (*domain.RFCEmisor, error)
+	ListarRFCsPorTenant(tenantID int64) ([]*domain.RFCEmisor, error)
+	ObtenerRFCPrincipal(tenantID int64) (*domain.RFCEmisor, error)
+	EstablecerRFCPrincipal(tenantID int64, rfcID int64) error
+	EliminarRFCEmisor(id int64, tenantID int64) error
+}
