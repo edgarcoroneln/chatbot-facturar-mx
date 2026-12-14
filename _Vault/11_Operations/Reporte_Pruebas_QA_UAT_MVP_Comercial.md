@@ -18,38 +18,38 @@
 
 ## 2. Detalle de Pruebas Simuladas
 
-| ID | Prueba | Ciclo | HU | Resultado |
-|----|--------|-------|-----|-----------|
-| S-01 | Servicio creado correctamente | Smoke | Base | ✅ PASS |
-| O-01 | Usuario configurado con consentimiento | Onboarding | HU-16/21/22 | ✅ PASS |
-| O-02 | RFC inválido rechazado | Onboarding | HU-16 | ✅ PASS |
-| M-01 | Aislamiento por tenant verificado | Multiusuario | HU-21 | ✅ PASS |
-| M-02 | Lista blanca de chat_ids funciona | Seguridad | V-03 | ✅ PASS |
-| P-01 | Consentimiento de privacidad registrado | Privacidad | HU-22 | ✅ PASS |
-| F-01 | Ticket procesado y factura creada | Facturación | HU-01 a HU-10 | ✅ PASS |
-| F-02 | Datos incompletos detectados | Facturación | HU-03/04 | ✅ PASS |
-| F-03 | Comercio nuevo detectado | Facturación | HU-05/06 | ✅ PASS |
-| F-04 | Ticket duplicado detectado | Calidad Fiscal | HU-31 | ✅ PASS |
-| Q-01 | Prevalidación receptor funciona | Calidad Fiscal | HU-25 | ✅ PASS |
-| Q-02 | Consulta estatus SAT (esqueleto) | Calidad Fiscal | HU-29 | ✅ PASS |
-| Q-03 | Campos forma/método de pago y uso CFDI | Calidad Fiscal | HU-30 | ✅ PASS |
-| S-02 | Cifrado/descifrado AES-256-GCM | Seguridad | HU-23 | ✅ PASS |
-| S-03 | Clave corta rechazada | Seguridad | V-02 | ✅ PASS |
-| S-04 | Derecho al olvido funciona | Seguridad | HU-22 | ✅ PASS |
-| T-01 | Lista blanca de dominios funciona | Tasa Éxito | HU-32 | ✅ PASS |
-| T-02 | Plazo de facturación por comercio | Tasa Éxito | HU-27 | ✅ PASS |
-| T-03 | Métrica de éxito por comercio | Tasa Éxito | HU-34 | ✅ PASS |
-| C-01 | Detección de error de CAPTCHA | CAPTCHA | HU-26 | ✅ PASS |
-| C-02 | Capturar imagen de CAPTCHA (mock) | CAPTCHA | HU-26 | ✅ PASS |
-| C-03 | Continuar facturación tras resolver CAPTCHA | CAPTCHA | HU-26 | ✅ PASS |
-| C-04 | Error cuando no hay CAPTCHA pendiente | CAPTCHA | HU-26 | ✅ PASS |
-| R-01 | Registrar múltiples RFCs | Multir RFC | HU-38 | ✅ PASS |
-| R-02 | Listar RFCs del usuario | Multir RFC | HU-38 | ✅ PASS |
-| R-03 | Cambiar RFC principal/favorito | Multir RFC | HU-38 | ✅ PASS |
-| R-04 | No se puede eliminar RFC principal | Multir RFC | HU-38 | ✅ PASS |
-| R-05 | Eliminar RFC no principal | Multir RFC | HU-38 | ✅ PASS |
-| U-01 | Servicios integrados funcionan | UAT | Base | ✅ PASS |
-| U-02 | Reporte ejecutivo diario generado | UAT | HU-14 | ✅ PASS |
+| ID   | Prueba                                      | Ciclo          | HU            | Resultado |
+| ---- | ------------------------------------------- | -------------- | ------------- | --------- |
+| S-01 | Servicio creado correctamente               | Smoke          | Base          | ✅ PASS    |
+| O-01 | Usuario configurado con consentimiento      | Onboarding     | HU-16/21/22   | ✅ PASS    |
+| O-02 | RFC inválido rechazado                      | Onboarding     | HU-16         | ✅ PASS    |
+| M-01 | Aislamiento por tenant verificado           | Multiusuario   | HU-21         | ✅ PASS    |
+| M-02 | Lista blanca de chat_ids funciona           | Seguridad      | V-03          | ✅ PASS    |
+| P-01 | Consentimiento de privacidad registrado     | Privacidad     | HU-22         | ✅ PASS    |
+| F-01 | Ticket procesado y factura creada           | Facturación    | HU-01 a HU-10 | ✅ PASS    |
+| F-02 | Datos incompletos detectados                | Facturación    | HU-03/04      | ✅ PASS    |
+| F-03 | Comercio nuevo detectado                    | Facturación    | HU-05/06      | ✅ PASS    |
+| F-04 | Ticket duplicado detectado                  | Calidad Fiscal | HU-31         | ✅ PASS    |
+| Q-01 | Prevalidación receptor funciona             | Calidad Fiscal | HU-25         | ✅ PASS    |
+| Q-02 | Consulta estatus SAT (esqueleto)            | Calidad Fiscal | HU-29         | ✅ PASS    |
+| Q-03 | Campos forma/método de pago y uso CFDI      | Calidad Fiscal | HU-30         | ✅ PASS    |
+| S-02 | Cifrado/descifrado AES-256-GCM              | Seguridad      | HU-23         | ✅ PASS    |
+| S-03 | Clave corta rechazada                       | Seguridad      | V-02          | ✅ PASS    |
+| S-04 | Derecho al olvido funciona                  | Seguridad      | HU-22         | ✅ PASS    |
+| T-01 | Lista blanca de dominios funciona           | Tasa Éxito     | HU-32         | ✅ PASS    |
+| T-02 | Plazo de facturación por comercio           | Tasa Éxito     | HU-27         | ✅ PASS    |
+| T-03 | Métrica de éxito por comercio               | Tasa Éxito     | HU-34         | ✅ PASS    |
+| C-01 | Detección de error de CAPTCHA               | CAPTCHA        | HU-26         | ✅ PASS    |
+| C-02 | Capturar imagen de CAPTCHA (mock)           | CAPTCHA        | HU-26         | ✅ PASS    |
+| C-03 | Continuar facturación tras resolver CAPTCHA | CAPTCHA        | HU-26         | ✅ PASS    |
+| C-04 | Error cuando no hay CAPTCHA pendiente       | CAPTCHA        | HU-26         | ✅ PASS    |
+| R-01 | Registrar múltiples RFCs                    | Multir RFC     | HU-38         | ✅ PASS    |
+| R-02 | Listar RFCs del usuario                     | Multir RFC     | HU-38         | ✅ PASS    |
+| R-03 | Cambiar RFC principal/favorito              | Multir RFC     | HU-38         | ✅ PASS    |
+| R-04 | No se puede eliminar RFC principal          | Multir RFC     | HU-38         | ✅ PASS    |
+| R-05 | Eliminar RFC no principal                   | Multir RFC     | HU-38         | ✅ PASS    |
+| U-01 | Servicios integrados funcionan              | UAT            | Base          | ✅ PASS    |
+| U-02 | Reporte ejecutivo diario generado           | UAT            | HU-14         | ✅ PASS    |
 
 ---
 
