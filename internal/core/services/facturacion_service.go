@@ -5,11 +5,18 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"asistente-facturacion/internal/core/domain"
 	"asistente-facturacion/internal/core/ports"
 )
+
+// captchaPendienteData almacena comercio y factura pendientes de resolver CAPTCHA (HU-26)
+type captchaPendienteData struct {
+	comercio *domain.Comercio
+	factura  *domain.Factura
+}
 
 // FacturacionService implementa el caso de uso de facturación CFDI (multiusuario)
 type FacturacionService struct {
@@ -26,6 +33,8 @@ type FacturacionService struct {
 	tenantID          int64
 	usuarioEmisor     *domain.UsuarioEmisor
 	comercioDetectado *domain.Comercio // comercio detectado como nuevo, pendiente de configurar
+	captchaMu         sync.Mutex                                                   // protege captchaPendiente
+	captchaPendiente  map[int64]*captchaPendienteData                              // HU-26: CAPTCHA pendiente por chat_id
 }
 
 // NewFacturacionService crea una instancia del servicio de facturación para un tenant
@@ -54,6 +63,7 @@ func NewFacturacionService(
 		llm:               llm,
 		encryptionSvc:     encryptionSvc,
 		tenantID:          tenantID,
+		captchaPendiente:  make(map[int64]*captchaPendienteData),
 	}
 }
 
@@ -281,6 +291,35 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 		log.Printf("Intento %d falló para comercio %s: %v", intento, comercio.Nombre, err)
 		factura.Reintentos = intento
 		s.facturaRepo.ActualizarReintentos(factura.ID, factura.Reintentos, s.tenantID)
+
+		// Detectar si es un CAPTCHA (HU-26)
+		if err != nil && esErrorCaptcha(err) {
+			// Capturar imagen del CAPTCHA para enviarla al usuario
+			imagenCaptcha, errCap := s.playwright.CapturarCaptcha(comercio.PortalURL)
+			if errCap == nil && imagenCaptcha != nil {
+				// Enviar imagen del CAPTCHA por Telegram para resolución humana
+				nombreArchivo := fmt.Sprintf("captcha_%s_%d.png", comercio.Nombre, time.Now().Unix())
+				if errEnv := s.telegram.EnviarDocumento(chatID, imagenCaptcha, nombreArchivo); errEnv != nil {
+					log.Printf("Error enviando CAPTCHA por Telegram: %v", errEnv)
+				}
+				s.telegram.EnviarMensaje(chatID, "🤖 Se detectó un CAPTCHA en el portal del comercio. Por favor, resuelve el CAPTCHA y envía el texto o la solución como respuesta a este mensaje. No uses servicios automáticos para resolver CAPTCHAs.")
+			} else {
+				s.telegram.EnviarMensaje(chatID, "🤖 Se detectó un CAPTCHA en el portal del comercio. Por favor, resuélvelo manualmente y envía la solución por este chat.")
+			}
+
+			// Guardar estado pendiente de CAPTCHA (HU-26)
+			s.captchaMu.Lock()
+			s.captchaPendiente[chatID] = &captchaPendienteData{
+				comercio: comercio,
+				factura:  factura,
+			}
+			s.captchaMu.Unlock()
+
+			// Marcar factura como esperando usuario
+			s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoEsperando, s.tenantID)
+
+			return ErrCaptchaPendiente
+		}
 	}
 
 	// Falló tras 2 reintentos: notificar al usuario (HU-13)
@@ -292,6 +331,93 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 // esDominioValido verifica que el dominio del portal coincida con el dominio oficial (HU-32)
 func esDominioValido(portalURL, dominioOficial string) bool {
 	return strings.Contains(portalURL, dominioOficial)
+}
+
+// ErrCaptchaPendiente se retorna cuando se detecta un CAPTCHA y se requiere intervención humana (HU-26)
+var ErrCaptchaPendiente = errors.New("captcha_detectado_requiere_intervencion_humana")
+
+// esErrorCaptcha verifica si un error indica la presencia de un CAPTCHA (HU-26)
+func esErrorCaptcha(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "captcha") || strings.Contains(msg, "verificación") || strings.Contains(msg, "verificacion")
+}
+
+// ContinuarFacturacionConCaptcha reintenta la navegación tras resolver el CAPTCHA (HU-26)
+func (s *FacturacionService) ContinuarFacturacionConCaptcha(chatID int64, textoCaptcha string) error {
+	s.captchaMu.Lock()
+	pendiente, ok := s.captchaPendiente[chatID]
+	if !ok {
+		s.captchaMu.Unlock()
+		return fmt.Errorf("no hay CAPTCHA pendiente para este chat")
+	}
+	comercio := pendiente.comercio
+	factura := pendiente.factura
+	delete(s.captchaPendiente, chatID)
+	s.captchaMu.Unlock()
+
+	// Agregar el texto del CAPTCHA a los campos de navegación
+	campos := map[string]string{
+		"rfc_receptor":    factura.RFCReceptor,
+		"nombre_receptor": factura.NombreReceptor,
+		"monto":           "",
+		"rfc_emisor":      s.usuarioEmisor.RFC,
+		"nombre_emisor":   s.usuarioEmisor.Nombre,
+		"forma_pago":      factura.FormaPago,
+		"metodo_pago":     factura.MetodoPago,
+		"uso_cfdi":        factura.UsoCFDI,
+		"texto_captcha":   textoCaptcha,
+	}
+
+	// Agregar credenciales descifradas si el comercio las requiere (HU-23)
+	if comercio.RequiereCredencial && comercio.Contrasena != "" && s.encryptionSvc != nil {
+		contrasena, err := s.encryptionSvc.Descifrar(comercio.Contrasena)
+		if err != nil {
+			log.Printf("Advertencia: no se pudo descifrar contraseña de comercio %s: %v", comercio.Nombre, err)
+		} else {
+			campos["usuario_portal"] = comercio.Usuario
+			campos["contrasena_portal"] = contrasena
+		}
+	}
+
+	// Reintentar navegación (máximo 2 intentos adicionales tras CAPTCHA)
+	for intento := 1; intento <= 2; intento++ {
+		xml, pdf, err := s.playwright.NavegarPortal(comercio.PortalURL, campos)
+		if err == nil && xml != nil && pdf != nil {
+			// Éxito tras resolver CAPTCHA
+			return s.finalizarFactura(chatID, factura, comercio, xml, pdf, nil)
+		}
+		log.Printf("Intento %d tras CAPTCHA falló para comercio %s: %v", intento, comercio.Nombre, err)
+		factura.Reintentos++
+		s.facturaRepo.ActualizarReintentos(factura.ID, factura.Reintentos, s.tenantID)
+
+		// Si vuelve a haber CAPTCHA, enviar nueva imagen
+		if err != nil && esErrorCaptcha(err) {
+			imagenCaptcha, errCap := s.playwright.CapturarCaptcha(comercio.PortalURL)
+			if errCap == nil && imagenCaptcha != nil {
+				nombreArchivo := fmt.Sprintf("captcha_%s_%d.png", comercio.Nombre, time.Now().Unix())
+				if errEnv := s.telegram.EnviarDocumento(chatID, imagenCaptcha, nombreArchivo); errEnv != nil {
+					log.Printf("Error enviando CAPTCHA por Telegram: %v", errEnv)
+				}
+				s.telegram.EnviarMensaje(chatID, "🤖 Se detectó otro CAPTCHA. Por favor, resuélvelo y envía el texto como respuesta.")
+			}
+			// Guardar nuevamente como pendiente
+			s.captchaMu.Lock()
+			s.captchaPendiente[chatID] = &captchaPendienteData{
+				comercio: comercio,
+				factura:  factura,
+			}
+			s.captchaMu.Unlock()
+			return ErrCaptchaPendiente
+		}
+	}
+
+	// Falló tras resolver CAPTCHA: notificar al usuario
+	s.telegram.EnviarMensaje(chatID, "❌ No se pudo facturar incluso tras resolver el CAPTCHA. Revisa manualmente el portal del comercio.")
+	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoFallida, s.tenantID)
+	return errors.New("fallo tras resolver CAPTCHA")
 }
 
 // finalizarFactura guarda XML/PDF en Drive, registra en Sheets y notifica al usuario (HU-10, HU-11, HU-12, HU-35, HU-36)

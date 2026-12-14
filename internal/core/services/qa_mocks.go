@@ -440,6 +440,8 @@ type MockPlaywrightService struct {
 	resultadoXML   []byte
 	resultadoPDF   []byte
 	navegacionErr  error
+	captchaErr     error
+	captchaImagen  []byte
 	iniciado       bool
 	cerrado        bool
 }
@@ -456,6 +458,15 @@ func (m *MockPlaywrightService) NavegarPortal(url string, campos map[string]stri
 		return nil, nil, m.navegacionErr
 	}
 	return m.resultadoXML, m.resultadoPDF, nil
+}
+
+func (m *MockPlaywrightService) CapturarCaptcha(url string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.captchaErr != nil {
+		return nil, m.captchaErr
+	}
+	return m.captchaImagen, nil
 }
 
 func (m *MockPlaywrightService) Iniciar() error {
@@ -478,6 +489,14 @@ func (m *MockPlaywrightService) SetResultado(xml []byte, pdf []byte, err error) 
 	m.resultadoXML = xml
 	m.resultadoPDF = pdf
 	m.navegacionErr = err
+}
+
+// SetCaptcha configura el resultado de CapturarCaptcha para tests
+func (m *MockPlaywrightService) SetCaptcha(imagen []byte, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.captchaImagen = imagen
+	m.captchaErr = err
 }
 
 // MockLLMService implementa LLMService para tests

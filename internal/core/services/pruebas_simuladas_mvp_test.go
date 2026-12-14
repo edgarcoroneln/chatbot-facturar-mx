@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -462,7 +463,125 @@ func TestSimulado_TasaExito_MetricaExito(t *testing.T) {
 	t.Log("TASA ÉXITO PASS: métrica de éxito por comercio")
 }
 
+// ---------- CICLO 6B: CAPTCHA CON INTERVENCIÓN HUMANA (HU-26) ----------
+
+func TestSimulado_Captcha_EsErrorCaptcha(t *testing.T) {
+	// Error que contiene "captcha"
+	errCaptcha := fmt.Errorf("se detectó un CAPTCHA en el portal")
+	if !esErrorCaptcha(errCaptcha) {
+		t.Fatal("debería detectar error de CAPTCHA")
+	}
+
+	// Error que contiene "verificación"
+	errVerificacion := fmt.Errorf("error de verificación de seguridad")
+	if !esErrorCaptcha(errVerificacion) {
+		t.Fatal("debería detectar error de verificación")
+	}
+
+	// Error que no es CAPTCHA
+	errOtros := fmt.Errorf("timeout de conexión")
+	if esErrorCaptcha(errOtros) {
+		t.Fatal("no debería detectar CAPTCHA en error genérico")
+	}
+
+	// Error nil
+	if esErrorCaptcha(nil) {
+		t.Fatal("nil no debería ser CAPTCHA")
+	}
+	t.Log("CAPTCHA PASS: detección de error de CAPTCHA funciona")
+}
+
+func TestSimulado_Captcha_CapturarCaptchaMock(t *testing.T) {
+	mockPlaywright := NewMockPlaywrightService()
+	mockPlaywright.SetCaptcha([]byte("imagen-captcha-simulada"), nil)
+
+	imagen, err := mockPlaywright.CapturarCaptcha("https://ejemplo.com/captcha")
+	if err != nil {
+		t.Fatalf("no debería haber error: %v", err)
+	}
+	if string(imagen) != "imagen-captcha-simulada" {
+		t.Fatal("imagen de CAPTCHA incorrecta")
+	}
+	t.Log("CAPTCHA PASS: capturar imagen de CAPTCHA funciona")
+}
+
+func TestSimulado_Captcha_ContinuarFacturacionConCaptcha(t *testing.T) {
+	svc, _, _, mockUsuarioRepo, _, _, _, _, _, mockPlaywright := nuevoServicioMVP(t)
+	usuarioConfigurado(t, mockUsuarioRepo, 12345)
+	svc.usuarioEmisor = &domain.UsuarioEmisor{
+		TenantID:     0,
+		ChatID:       12345,
+		RFC:          "XEXX010101000",
+		Nombre:       "Juan Perez",
+		Configurado:  true,
+	}
+
+	// Configurar comercio y factura pendientes de CAPTCHA manualmente
+	comercio := &domain.Comercio{
+		Nombre:             "Tienda Prueba",
+		PortalURL:          "https://ejemplo.com/facturar",
+		RequiereCredencial: false,
+		TenantID:           0,
+	}
+	factura := &domain.Factura{
+		TenantID:       0,
+		Comercio:       "Tienda Prueba",
+		RFCReceptor:    "XEXX010101000",
+		NombreReceptor: "Juan Perez",
+		Monto:          150.75,
+		Estado:         domain.EstadoEsperando,
+		Fecha:          time.Now(),
+	}
+	svc.facturaRepo.GuardarFactura(factura)
+
+	// Guardar como pendiente de CAPTCHA
+	svc.captchaMu.Lock()
+	svc.captchaPendiente[12345] = &captchaPendienteData{
+		comercio: comercio,
+		factura:  factura,
+	}
+	svc.captchaMu.Unlock()
+
+	// Configurar mock para éxito tras resolver CAPTCHA
+	mockPlaywright.SetResultado([]byte("<xml/>"), []byte("%PDF"), nil)
+
+	// Llamar a ContinuarFacturacionConCaptcha con texto del CAPTCHA
+	err := svc.ContinuarFacturacionConCaptcha(12345, "ABC123")
+	if err != nil {
+		t.Fatalf("no esperaba error tras resolver CAPTCHA: %v", err)
+	}
+
+	// Verificar que la factura se marcó como completada
+	facturas, err := svc.facturaRepo.ListarFacturasPorEstado(domain.EstadoCompletada, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facturas) == 0 {
+		t.Fatal("debería haber una factura completada tras resolver CAPTCHA")
+	}
+
+	// Verificar que el pendiente se limpió
+	svc.captchaMu.Lock()
+	_, siguePendiente := svc.captchaPendiente[12345]
+	svc.captchaMu.Unlock()
+	if siguePendiente {
+		t.Fatal("el CAPTCHA pendiente debería haberse limpiado")
+	}
+	t.Log("CAPTCHA PASS: facturación continuada tras resolver CAPTCHA")
+}
+
+func TestSimulado_Captcha_SinPendiente(t *testing.T) {
+	svc, _, _, _, _, _, _, _, _, _ := nuevoServicioMVP(t)
+
+	err := svc.ContinuarFacturacionConCaptcha(99999, "ABC123")
+	if err == nil {
+		t.Fatal("esperaba error: no hay CAPTCHA pendiente")
+	}
+	t.Log("CAPTCHA PASS: error cuando no hay CAPTCHA pendiente")
+}
+
 // ---------- CICLO 7: UAT SIMULADO ----------
+
 
 func TestSimulado_UAT_FlujoCompleto(t *testing.T) {
 	svc, _, _, mockUsuarioRepo, _, mockDrive, mockSheets, mockLlm, _, mockPlaywright := nuevoServicioMVP(t)

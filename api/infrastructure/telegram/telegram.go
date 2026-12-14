@@ -31,6 +31,7 @@ const (
 	EstadoEsperaSheets        EstadoUsuario = "espera_sheets"
 	EstadoEsperaPortalComercio EstadoUsuario = "espera_portal_comercio"
 	EstadoEsperaCredencialesComercio EstadoUsuario = "espera_credenciales_comercio"
+	EstadoEsperaCaptcha          EstadoUsuario = "espera_captcha"
 )
 
 // Bot implementa el bot de Telegram con polling y botones inline (multiusuario)
@@ -46,6 +47,14 @@ type Bot struct {
 	chatIDsAutorizados  map[int64]bool                          // lista blanca de chat_ids autorizados (V-03)
 	rateLimiter         *RateLimiter                            // rate limiting por usuario (V-04)
 	seguridadMu         sync.Mutex                              // protege chatIDsAutorizados
+	captchaPendiente    map[int64]*captchaPendienteData         // comercio y factura pendientes de resolver CAPTCHA (HU-26)
+}
+
+// captchaPendienteData almacena los datos necesarios para retomar la facturación tras resolver el CAPTCHA
+type captchaPendienteData struct {
+	comercio *domain.Comercio
+	factura  *domain.Factura
+	chatID   int64
 }
 
 // RateLimiter implementa control de tasa de mensajes por usuario (V-04)
@@ -114,6 +123,7 @@ func NewBot(token, mode string) (*Bot, error) {
 		comercioPendiente:  make(map[int64]string),
 		chatIDsAutorizados: make(map[int64]bool),
 		rateLimiter:        NewRateLimiter(30, time.Minute), // 30 mensajes por minuto por usuario
+		captchaPendiente:   make(map[int64]*captchaPendienteData),
 	}, nil
 }
 
@@ -994,6 +1004,12 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message, facturacionSvc *services.Factur
 	err = facturacionSvc.ProcesarTicket(chatID, contenido)
 	if err != nil {
 		log.Printf("Error procesando ticket: %v", err)
+		// Detectar si es un CAPTCHA pendiente (HU-26)
+		if errors.Is(err, services.ErrCaptchaPendiente) {
+			b.setEstadoUsuario(chatID, EstadoEsperaCaptcha)
+			b.EnviarMensaje(chatID, "📋 Esperando tu respuesta con la solución del CAPTCHA. Envía el texto del CAPTCHA como respuesta a este mensaje.")
+			return
+		}
 		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error procesando ticket: %s", err.Error()))
 		return
 	}
@@ -1112,6 +1128,9 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 		return
 	case EstadoEsperaCredencialesComercio:
 		b.procesarCredencialesComercio(chatID, texto, facturacionSvc, tenantID)
+		return
+	case EstadoEsperaCaptcha:
+		b.procesarRespuestaCaptcha(chatID, texto, facturacionSvc)
 		return
 	}
 
@@ -1387,6 +1406,30 @@ func (b *Bot) finalizarComercioNuevo(chatID int64, facturacionSvc *services.Fact
 
 	b.limpiarDatosUsuario(chatID)
 	b.EnviarMensaje(chatID, "✅ Comercio configurado (sin credenciales). La facturación continuará automáticamente.")
+}
+
+// procesarRespuestaCaptcha procesa la respuesta del usuario al CAPTCHA (HU-26)
+func (b *Bot) procesarRespuestaCaptcha(chatID int64, textoCaptcha string, facturacionSvc *services.FacturacionService) {
+	if textoCaptcha == "" {
+		b.EnviarMensaje(chatID, "⚠️ Por favor envía el texto del CAPTCHA como respuesta.")
+		return
+	}
+
+	err := facturacionSvc.ContinuarFacturacionConCaptcha(chatID, textoCaptcha)
+	if err != nil {
+		if errors.Is(err, services.ErrCaptchaPendiente) {
+			b.setEstadoUsuario(chatID, EstadoEsperaCaptcha)
+			b.EnviarMensaje(chatID, "🤖 Se detectó otro CAPTCHA. Envía la nueva solución como respuesta a este mensaje.")
+			return
+		}
+		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error al procesar el CAPTCHA: %s", err.Error()))
+		b.setEstadoUsuario(chatID, EstadoInicial)
+		return
+	}
+
+	b.setEstadoUsuario(chatID, EstadoInicial)
+	b.EnviarMensaje(chatID, "✅ Facturación continuada tras resolver el CAPTCHA. Revisa el estado de tu factura con /estado.")
+	b.enviarMenuPrincipal(chatID)
 }
 
 // validarRFCMexicano valida que el RFC tenga el formato correcto de México
