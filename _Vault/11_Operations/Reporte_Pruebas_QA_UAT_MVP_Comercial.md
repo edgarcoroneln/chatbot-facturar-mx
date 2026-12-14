@@ -8,11 +8,11 @@
 
 | Métrica | Valor |
 |---------|-------|
-| Total de pruebas ejecutadas | 18 casos funcionales + 1,250+ subtests masivos |
-| Pruebas aprobadas | 18 / 18 ✅ |
+| Total de pruebas ejecutadas | 21 casos funcionales + 1,250+ subtests masivos |
+| Pruebas aprobadas | 21 / 21 ✅ |
 | Pruebas fallidas | 0 |
 | Pruebas omitidas | 0 |
-| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-29, HU-30, HU-31, HU-32, HU-34, HU-35, HU-36 |
+| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-26, HU-29, HU-30, HU-31, HU-32, HU-34, HU-35, HU-36 |
 
 ---
 
@@ -39,6 +39,10 @@
 | T-01 | Lista blanca de dominios funciona | Tasa Éxito | HU-32 | ✅ PASS |
 | T-02 | Plazo de facturación por comercio | Tasa Éxito | HU-27 | ✅ PASS |
 | T-03 | Métrica de éxito por comercio | Tasa Éxito | HU-34 | ✅ PASS |
+| C-01 | Detección de error de CAPTCHA | CAPTCHA | HU-26 | ✅ PASS |
+| C-02 | Capturar imagen de CAPTCHA (mock) | CAPTCHA | HU-26 | ✅ PASS |
+| C-03 | Continuar facturación tras resolver CAPTCHA | CAPTCHA | HU-26 | ✅ PASS |
+| C-04 | Error cuando no hay CAPTCHA pendiente | CAPTCHA | HU-26 | ✅ PASS |
 | U-01 | Servicios integrados funcionan | UAT | Base | ✅ PASS |
 | U-02 | Reporte ejecutivo diario generado | UAT | HU-14 | ✅ PASS |
 
@@ -83,9 +87,26 @@
 
 ---
 
-## 6. Conclusión
+## 6. Comportamiento de HU-26 — CAPTCHA con Intervención Humana
 
-El MVP Comercial ha pasado **todas las 18 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores.
+### Flujo automático vs intervención humana
+
+| Situación | ¿Actúa automáticamente el bot? | ¿Qué hace el bot? |
+|-----------|-------------------------------|-------------------|
+| Detección de CAPTCHA en portal | ❌ No | Envía captura de pantalla del CAPTCHA por Telegram al usuario |
+| Resolución del CAPTCHA | ❌ No | Espera a que el usuario envíe el texto del CAPTCHA por chat |
+| Reintento tras resolver CAPTCHA | ✅ Sí | Reintenta la navegación automáticamente con el texto proporcionado |
+| Segundo CAPTCHA tras reintento | ❌ No | Envía nueva captura y espera respuesta del usuario |
+| Fallo tras 2 reintentos con CAPTCHA | ❌ No | Notifica al usuario y marca factura como FALLIDA |
+
+### Regla de seguridad (HU-26)
+**Nunca se usan servicios de terceros para resolver CAPTCHAs automáticamente.** El usuario humano debe resolver el CAPTCHA y enviar el texto por Telegram. Esto respeta los Términos de Servicio de los portales de comercios y evita vulnerabilidades de seguridad.
+
+---
+
+## 7. Conclusión
+
+El MVP Comercial ha pasado **todas las 21 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores.
 
 **El código está listo para pruebas UAT reales** en el entorno local del usuario, siempre que:
 1. Se rote el token de Telegram en @BotFather
@@ -95,6 +116,5 @@ El MVP Comercial ha pasado **todas las 18 pruebas simuladas funcionales** y los 
 
 **Próximas HUs recomendadas para implementar:**
 - HU-24: Planes, cuotas y cobro (requerido para monetizar)
-- HU-26: CAPTCHA con intervención humana (tasa de éxito)
 - HU-27/28: Plazos de facturación y reintentos diferidos (tasa de éxito)
 - HU-33/34: Cola de casos manuales y canarios diarios (operaciones)
