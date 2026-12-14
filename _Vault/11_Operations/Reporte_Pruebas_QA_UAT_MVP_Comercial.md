@@ -8,11 +8,11 @@
 
 | Métrica | Valor |
 |---------|-------|
-| Total de pruebas ejecutadas | 21 casos funcionales + 1,250+ subtests masivos |
-| Pruebas aprobadas | 21 / 21 ✅ |
+| Total de pruebas ejecutadas | 25 casos funcionales + 1,250+ subtests masivos |
+| Pruebas aprobadas | 25 / 25 ✅ |
 | Pruebas fallidas | 0 |
 | Pruebas omitidas | 0 |
-| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-26, HU-29, HU-30, HU-31, HU-32, HU-34, HU-35, HU-36 |
+| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-26, HU-29, HU-30, HU-31, HU-32, HU-34, HU-35, HU-36, HU-38 |
 
 ---
 
@@ -43,6 +43,11 @@
 | C-02 | Capturar imagen de CAPTCHA (mock) | CAPTCHA | HU-26 | ✅ PASS |
 | C-03 | Continuar facturación tras resolver CAPTCHA | CAPTCHA | HU-26 | ✅ PASS |
 | C-04 | Error cuando no hay CAPTCHA pendiente | CAPTCHA | HU-26 | ✅ PASS |
+| R-01 | Registrar múltiples RFCs | Multir RFC | HU-38 | ✅ PASS |
+| R-02 | Listar RFCs del usuario | Multir RFC | HU-38 | ✅ PASS |
+| R-03 | Cambiar RFC principal/favorito | Multir RFC | HU-38 | ✅ PASS |
+| R-04 | No se puede eliminar RFC principal | Multir RFC | HU-38 | ✅ PASS |
+| R-05 | Eliminar RFC no principal | Multir RFC | HU-38 | ✅ PASS |
 | U-01 | Servicios integrados funcionan | UAT | Base | ✅ PASS |
 | U-02 | Reporte ejecutivo diario generado | UAT | HU-14 | ✅ PASS |
 
@@ -104,15 +109,44 @@
 
 ---
 
-## 7. Conclusión
+## 7. Comportamiento de HU-38 — Multir RFC con RFC Favorito
 
-El MVP Comercial ha pasado **todas las 21 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores.
+### Funcionalidad implementada
+
+| Capacidad | Descripción |
+|-----------|-------------|
+| Múltiples RFC por usuario | Un usuario puede registrar varios RFC (negocio, personal, familia, etc.) |
+| RFC principal/favorito | Un RFC se marca como principal y se usa automáticamente al facturar |
+| Cambio de RFC principal | El usuario puede cambiar el RFC principal en cualquier momento |
+| Protección contra eliminación | No se puede eliminar el RFC principal sin antes designar otro |
+| Selección automática | Si solo hay un RFC, se configura automáticamente como principal |
+| Selección manual | Si hay varios RFCs y no hay principal, el bot pide al usuario que seleccione antes de facturar |
+
+### Flujo de facturación con Multi-RFC
+
+1. Usuario envía foto de ticket
+2. Sistema verifica si hay RFC principal configurado
+3. Si no hay y hay varios RFCs activos → Bot pide al usuario que seleccione cuál usar
+4. Usuario responde con el número del RFC
+5. Sistema establece ese RFC como principal y continúa la facturación
+6. Si hay solo un RFC, se usa automáticamente sin pedir selección
+
+---
+
+## 8. Conclusión
+
+El MVP Comercial ha pasado **todas las 25 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores, incluyendo las 4 pruebas de Multi-RFC (HU-38).
 
 **El código está listo para pruebas UAT reales** en el entorno local del usuario, siempre que:
 1. Se rote el token de Telegram en @BotFather
 2. Se defina `ENCRYPTION_KEY` de 32 bytes en `.env`
 3. Se levanten los servicios localmente (Ollama, bot de Telegram)
 4. Se ejecuten las pruebas UAT del ciclo 7 con datos reales
+
+**Funcionalidades implementadas en esta sesión:**
+- HU-38: Multi-RFC con RFC favorito/principal (completa)
+- Corrección del menú principal (opciones sin truncamiento)
+- Respuestas naturales mejoradas (responde a "cómo me puedes ayudar", etc.)
 
 **Próximas HUs recomendadas para implementar:**
 - HU-24: Planes, cuotas y cobro (requerido para monetizar)
