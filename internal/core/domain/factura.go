@@ -5,6 +5,7 @@ import "time"
 // Factura representa una factura CFDI en proceso de emisión
 type Factura struct {
 	ID             int64
+	TenantID       int64  // aísla los datos por usuario (multiusuario)
 	Comercio       string
 	RFCReceptor    string
 	NombreReceptor string
@@ -13,6 +14,7 @@ type Factura struct {
 	Estado         EstadoFactura
 	LinkDriveXML   string
 	LinkDrivePDF   string
+	LinkDriveFoto  string // link a la foto del ticket en Drive (HU-36)
 	LinkSheets     string
 	FechaCreacion  time.Time
 	FechaActualiza time.Time
@@ -20,4 +22,9 @@ type Factura struct {
 	RequiereCorreo bool   // true si el comercio no tiene portal
 	CorreoComercio string // correo del comercio para solicitar factura
 	Notas          string // notas de fallas o intervención manual
+	FormaPago      string // forma de pago real del ticket (HU-30)
+	MetodoPago     string // método de pago (HU-30)
+	UsoCFDI        string // uso de CFDI (HU-30)
+	EstatusSAT     string // estatus consultado en el SAT (HU-29)
+	UUID           string // UUID del CFDI (HU-35)
 }

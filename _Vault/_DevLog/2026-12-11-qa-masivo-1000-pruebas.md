@@ -33,7 +33,7 @@ tags: [devlog, qa, testing, implementacion, playwrigh, chromium, huer, correos, 
 - **`.env.example`**: Token de Telegram real reemplazado por placeholder `tu_token_de_bot_aqui`.
 - **`.env`**: `PLAYWRIGHT_BROWSERS_PATH` y `CHROME_PATH` apuntan a ruta real de macOS (`/Users/ecoronel/Library/Caches/ms-playwright`).
 - **`.gitignore`**: Agregado `bot.log` y `*.log`.
-- **Token expuesto**: El token real `9086632354:AAFligP9GHAr4xUNuuAcF9AlHuQILcnpTUg` estuvo en `.env.example` commiteado → **debe rotarse en @BotFather**.
+- **Token expuesto**: El token real `<TOKEN_REDACTADO>` estuvo en `.env.example` commiteado → **debe rotarse en @BotFather**.
 
 ### 5. Servicio en producción local
 - Binario recompilado y ejecutándose (PID 48279) en modo polling.

@@ -11,17 +11,19 @@ import (
 	"asistente-facturacion/internal/core/ports"
 )
 
-// OnboardingService implementa el caso de uso de configuración inicial
+// OnboardingService implementa el caso de uso de configuración inicial (multiusuario)
 type OnboardingService struct {
 	usuarioRepo ports.UsuarioEmisorRepository
 	telegram    ports.TelegramService
 	drive       ports.DriveService
 	sheets      ports.SheetsService
 	llm         ports.LLMService
+	tenantID    int64
 }
 
-// NewOnboardingService crea una instancia del servicio de onboarding
+// NewOnboardingService crea una instancia del servicio de onboarding para un tenant
 func NewOnboardingService(
+	tenantID int64,
 	usuarioRepo ports.UsuarioEmisorRepository,
 	tg ports.TelegramService,
 	drive ports.DriveService,
@@ -34,11 +36,12 @@ func NewOnboardingService(
 		drive:       drive,
 		sheets:      sheets,
 		llm:         llm,
+		tenantID:    tenantID,
 	}
 }
 
-// ConfigurarUsuarioEmisor guarda los datos fiscales del usuario después de validarlos
-func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo string) error {
+// ConfigurarUsuarioEmisor guarda los datos fiscales del usuario después de validarlos (HU-16, HU-21)
+func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo string, chatID int64) error {
 	// Validar RFC mexicano (12 o 13 caracteres)
 	if !validarRFCMexicano(rfc) {
 		return fmt.Errorf("RFC inválido: %s (debe tener 12 o 13 caracteres, formato: 4 letras + 6 números + 3 alfanuméricos)", rfc)
@@ -49,17 +52,22 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 		return fmt.Errorf("Código postal inválido: %s (debe ser 5 dígitos)", cp)
 	}
 
-	existe := s.usuarioRepo.ExisteUsuarioEmisor()
+	existe := s.usuarioRepo.ExisteUsuarioEmisor(s.tenantID)
 	var u *domain.UsuarioEmisor
 	var err error
 
 	if existe {
-		u, err = s.usuarioRepo.ObtenerUsuarioEmisor()
+		u, err = s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
 		if err != nil {
 			return err
 		}
 	} else {
-		u = &domain.UsuarioEmisor{}
+		u = &domain.UsuarioEmisor{
+			TenantID:     s.tenantID,
+			ChatID:       chatID,
+			Plan:         "gratis",
+			CuotaRestante: 3,
+		}
 	}
 
 	u.RFC = strings.TrimSpace(rfc)
@@ -68,20 +76,104 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 	u.CodigoPostal = strings.TrimSpace(cp)
 	u.Correo = strings.TrimSpace(correo)
 	u.Configurado = true
+	u.ChatID = chatID
 	u.FechaAlta = time.Now().Format("2006-01-02")
 
 	return s.usuarioRepo.GuardarUsuarioEmisor(u)
 }
 
+// AceptarPrivacidad registra el consentimiento de privacidad del usuario (HU-22)
+func (s *OnboardingService) AceptarPrivacidad(chatID int64) error {
+	u, err := s.usuarioRepo.ObtenerUsuarioPorChatID(chatID)
+	if err != nil {
+		return fmt.Errorf("usuario no encontrado para chat_id %d", chatID)
+	}
+	u.ConsentimientoPrivacidad = true
+	u.FechaConsentimiento = time.Now().Format("2006-01-02 15:04:05")
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// ConfigurarDrive guarda la carpeta de Google Drive destino (HU-18, HU-21)
+func (s *OnboardingService) ConfigurarDrive(tenantID int64, carpetaID string) error {
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(tenantID)
+	if err != nil {
+		return err
+	}
+	u.DriveCarpetaID = carpetaID
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// ConfigurarSheets configura la hoja de cálculo para registro (HU-20, HU-21)
+func (s *OnboardingService) ConfigurarSheets(tenantID int64, sheetsID string) error {
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(tenantID)
+	if err != nil {
+		return err
+	}
+	u.SheetsID = sheetsID
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// ActualizarPlan actualiza el plan y la cuota del usuario (HU-24)
+func (s *OnboardingService) ActualizarPlan(tenantID int64, plan string, cuota int) error {
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(tenantID)
+	if err != nil {
+		return err
+	}
+	u.Plan = plan
+	u.CuotaRestante = cuota
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// BorrarCuenta elimina todos los datos del usuario (derecho al olvido, HU-22)
+func (s *OnboardingService) BorrarCuenta(tenantID int64) error {
+	// En SQLite, eliminamos el usuario emisor. Las facturas y comercios
+	// quedan huérfanas pero sin tenant_id válido (o se podrían eliminar por tenant_id).
+	// Para MVP comercial, se marca como no configurado y se borran datos sensibles.
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(tenantID)
+	if err != nil {
+		return err
+	}
+	u.RFC = ""
+	u.Nombre = ""
+	u.RegimenFiscal = ""
+	u.CodigoPostal = ""
+	u.Correo = ""
+	u.Configurado = false
+	u.ConsentimientoPrivacidad = false
+	u.DriveCarpetaID = ""
+	u.SheetsID = ""
+	return s.usuarioRepo.GuardarUsuarioEmisor(u)
+}
+
+// ObtenerUsuarioEmisor delega al repositorio (multiusuario)
+func (s *OnboardingService) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
+	return s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
+}
+
+// ObtenerUsuarioPorChatID busca un usuario por su chat_id de Telegram
+func (s *OnboardingService) ObtenerUsuarioPorChatID(chatID int64) (*domain.UsuarioEmisor, error) {
+	return s.usuarioRepo.ObtenerUsuarioPorChatID(chatID)
+}
+
+// ExtraerCartaSituacion extrae datos fiscales de la carta del SAT usando LLM (HU-17)
+func (s *OnboardingService) ExtraerCartaSituacion(pdf []byte) (map[string]interface{}, error) {
+	if s.llm == nil {
+		return nil, fmt.Errorf("LLM service no configurado")
+	}
+	datos, err := s.llm.ExtraerDatosCartaSituacion(pdf)
+	if err != nil {
+		log.Printf("Error extrayendo carta de situación fiscal: %v", err)
+		return nil, err
+	}
+	return datos, nil
+}
+
 // validarRFCMexicano valida que el RFC tenga el formato correcto de México
-// Persona moral: 3 letras + 6 números + 3 alfanuméricos (12 caracteres)
-// Persona física: 4 letras + 6 números + 3 alfanuméricos (13 caracteres)
 func validarRFCMexicano(rfc string) bool {
 	rfc = strings.ToUpper(strings.TrimSpace(rfc))
 	if len(rfc) != 12 && len(rfc) != 13 {
 		return false
 	}
-	// Patrón: 3 o 4 letras, 6 dígitos, 3 alfanuméricos
 	patron := `^[A-ZÑ]{3,4}[0-9]{6}[A-Z0-9]{3}$`
 	match, _ := regexp.MatchString(patron, rfc)
 	return match
@@ -100,34 +192,3 @@ func validarCP(cp string) bool {
 	}
 	return true
 }
-
-// ExtraerCartaSituacion extrae datos fiscales de la carta del SAT usando LLM
-func (s *OnboardingService) ExtraerCartaSituacion(pdf []byte) (map[string]interface{}, error) {
-	if s.llm == nil {
-		return nil, fmt.Errorf("LLM service no configurado")
-	}
-	datos, err := s.llm.ExtraerDatosCartaSituacion(pdf)
-	if err != nil {
-		log.Printf("Error extrayendo carta de situación fiscal: %v", err)
-		return nil, err
-	}
-	return datos, nil
-}
-
-// ConfigurarDrive guarda la carpeta de Google Drive destino
-func (s *OnboardingService) ConfigurarDrive(carpetaID string) error {
-	log.Printf("Configurando carpeta de Drive: %s", carpetaID)
-	return nil
-}
-
-// ConfigurarSheets configura la hoja de cálculo para registro
-func (s *OnboardingService) ConfigurarSheets(sheetsID string) error {
-	log.Printf("Configurando Google Sheets: %s", sheetsID)
-	return nil
-}
-
-// ObtenerUsuarioEmisor delega al repositorio
-func (s *OnboardingService) ObtenerUsuarioEmisor() (*domain.UsuarioEmisor, error) {
-	return s.usuarioRepo.ObtenerUsuarioEmisor()
-}
-

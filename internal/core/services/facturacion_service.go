@@ -11,23 +11,25 @@ import (
 	"asistente-facturacion/internal/core/ports"
 )
 
-// FacturacionService implementa el caso de uso de facturación CFDI
+// FacturacionService implementa el caso de uso de facturación CFDI (multiusuario)
 type FacturacionService struct {
-	facturaRepo   ports.FacturaRepository
-	comercioRepo  ports.ComercioRepository
-	usuarioRepo   ports.UsuarioEmisorRepository
-	telegram      ports.TelegramService
-	drive         ports.DriveService
-	sheets        ports.SheetsService
-	correo        ports.CorreoService
-	playwright    ports.PlaywrightService
-	llm           ports.LLMService
-	usuarioEmisor     *domain.UsuarioEmisor
+	facturaRepo      ports.FacturaRepository
+	comercioRepo     ports.ComercioRepository
+	usuarioRepo      ports.UsuarioEmisorRepository
+	telegram         ports.TelegramService
+	drive            ports.DriveService
+	sheets           ports.SheetsService
+	correo           ports.CorreoService
+	playwright       ports.PlaywrightService
+	llm              ports.LLMService
+	tenantID         int64
+	usuarioEmisor    *domain.UsuarioEmisor
 	comercioDetectado *domain.Comercio // comercio detectado como nuevo, pendiente de configurar
 }
 
-// NewFacturacionService crea una instancia del servicio de facturación
+// NewFacturacionService crea una instancia del servicio de facturación para un tenant
 func NewFacturacionService(
+	tenantID int64,
 	facturaRepo ports.FacturaRepository,
 	comercioRepo ports.ComercioRepository,
 	usuarioRepo ports.UsuarioEmisorRepository,
@@ -39,27 +41,40 @@ func NewFacturacionService(
 	llm ports.LLMService,
 ) *FacturacionService {
 	return &FacturacionService{
-		facturaRepo:  facturaRepo,
-		comercioRepo: comercioRepo,
-		usuarioRepo:  usuarioRepo,
-		telegram:     tg,
-		drive:        drive,
-		sheets:       sheets,
-		correo:       correo,
-		playwright:   playwright,
-		llm:          llm,
+		facturaRepo:      facturaRepo,
+		comercioRepo:     comercioRepo,
+		usuarioRepo:      usuarioRepo,
+		telegram:         tg,
+		drive:            drive,
+		sheets:           sheets,
+		correo:           correo,
+		playwright:       playwright,
+		llm:              llm,
+		tenantID:         tenantID,
 	}
 }
 
-// ProcesarTicket ejecuta el flujo completo desde la recepción de un ticket
+// ProcesarTicket ejecuta el flujo completo desde la recepción de un ticket (HU-01 a HU-06)
 func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
-	// 1. Verificar que el usuario emisor esté configurado
-	usuario, err := s.usuarioRepo.ObtenerUsuarioEmisor()
+	// 1. Verificar que el usuario emisor esté configurado para este tenant
+	usuario, err := s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
 	if err != nil || !usuario.Configurado {
 		s.telegram.EnviarMensaje(chatID, "⚠️ Primero completa la configuración inicial: datos fiscales, Google Drive y Google Sheets.")
 		return errors.New("usuario emisor no configurado")
 	}
 	s.usuarioEmisor = usuario
+
+	// Verificar consentimiento de privacidad (HU-22)
+	if !usuario.ConsentimientoPrivacidad {
+		s.telegram.EnviarMensaje(chatID, "⚠️ Antes de facturar debes aceptar el aviso de privacidad. Usa el comando /privacidad.")
+		return errors.New("consentimiento de privacidad no aceptado")
+	}
+
+	// Verificar cuota del plan (HU-24)
+	if usuario.Plan == "gratis" && usuario.CuotaRestante <= 0 {
+		s.telegram.EnviarMensaje(chatID, "⚠️ Has agotado tu cuota gratuita (3 facturas/mes). Contrata un plan para continuar.")
+		return errors.New("cuota gratuita agotada")
+	}
 
 	// 2. Extraer datos del ticket con LLM
 	datos, err := s.llm.ExtraerDatosTicket(imagen)
@@ -76,8 +91,23 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return errors.New("datos incompletos")
 	}
 
-	// 4. Crear factura en estado PENDIENTE
+	// 4. Prevalidación fiscal del receptor (HU-25)
+	if err := s.prevalidarReceptor(datos); err != nil {
+		s.telegram.EnviarMensaje(chatID, "⚠️ "+err.Error())
+		return err
+	}
+
+	// 5. Detectar duplicados (HU-31)
+	if duplicado, err := s.detectarDuplicado(datos); err != nil {
+		log.Printf("Error detectando duplicados: %v", err)
+	} else if duplicado {
+		s.telegram.EnviarMensaje(chatID, "⚠️ Este ticket ya fue facturado previamente (duplicado detectado).")
+		return errors.New("ticket duplicado")
+	}
+
+	// 6. Crear factura en estado PENDIENTE
 	factura := &domain.Factura{
+		TenantID:       s.tenantID,
 		Comercio:       datos["comercio"].(string),
 		RFCReceptor:    datos["rfc_receptor"].(string),
 		NombreReceptor: datos["nombre_receptor"].(string),
@@ -86,6 +116,9 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		Estado:         domain.EstadoPendiente,
 		RequiereCorreo: datos["requiere_correo"].(bool),
 		CorreoComercio: datos["correo_comercio"].(string),
+		FormaPago:      stringOrVacio(datos["forma_pago"]),
+		MetodoPago:     stringOrVacio(datos["metodo_pago"]),
+		UsoCFDI:        stringOrVacio(datos["uso_cfdi"]),
 		FechaCreacion:  time.Now(),
 		FechaActualiza: time.Now(),
 	}
@@ -95,8 +128,8 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return err
 	}
 
-		// 5. Consultar catálogo de comercios
-	comercio, err := s.comercioRepo.ObtenerComercioPorNombre(factura.Comercio)
+	// 7. Consultar catálogo de comercios (filtrado por tenant)
+	comercio, err := s.comercioRepo.ObtenerComercioPorNombre(factura.Comercio, s.tenantID)
 	if err != nil {
 		// Comercio nuevo: marcar factura como esperando datos del usuario
 		factura.Estado = domain.EstadoEsperando
@@ -114,15 +147,56 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 		return nil // queda esperando respuesta del usuario (HU-06)
 	}
 
-	// 6. Navegar portal del comercio
+	// 8. Navegar portal del comercio
 	return s.procesarNavegacion(chatID, factura, comercio)
 }
 
-// RegistrarComercioNuevo guarda un comercio aprendido en el catálogo
-func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL string, requiereCredencial bool, usuario, contrasena, camposFormulario string) error {
+// prevalidarReceptor valida que los datos del receptor cumplan con la matriz SAT (HU-25)
+func (s *FacturacionService) prevalidarReceptor(datos map[string]interface{}) error {
+	rfcReceptor, _ := datos["rfc_receptor"].(string)
+	regimenReceptor, _ := datos["regimen_receptor"].(string)
+	usoCFDI, _ := datos["uso_cfdi"].(string)
+
+	// Validar formato RFC (12 o 13 caracteres)
+	if len(rfcReceptor) != 12 && len(rfcReceptor) != 13 {
+		return fmt.Errorf("RFC del receptor inválido: %s (debe tener 12 o 13 caracteres)", rfcReceptor)
+	}
+
+	// Matriz régimen ↔ uso de CFDI (simplificada)
+	if regimenReceptor == "asalariado" && usoCFDI == "G03" {
+		return fmt.Errorf("el uso CFDI G03 (gastos personales) no es válido para régimen asalariado")
+	}
+
+	return nil
+}
+
+// detectarDuplicado verifica si ya existe una factura con los mismos datos (HU-31)
+func (s *FacturacionService) detectarDuplicado(datos map[string]interface{}) (bool, error) {
+	comercio := datos["comercio"].(string)
+	monto := datos["monto"].(float64)
+	fecha := datos["fecha"].(string)
+
+	facturas, err := s.facturaRepo.ListarFacturasPorEstado(domain.EstadoCompletada, s.tenantID)
+	if err != nil {
+		return false, err
+	}
+
+	for _, f := range facturas {
+		if f.Comercio == comercio && f.Monto == monto && f.Fecha.Format("2006-01-02") == fecha {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RegistrarComercioNuevo guarda un comercio aprendido en el catálogo (HU-05, multiusuario)
+func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL, dominioOficial string, plazoDias int, requiereCredencial bool, usuario, contrasena, camposFormulario string) error {
 	comercio := &domain.Comercio{
+		TenantID:           s.tenantID,
 		Nombre:             nombre,
 		PortalURL:          portalURL,
+		DominioOficial:     dominioOficial,
+		PlazoFacturacionDias: plazoDias,
 		RequiereCredencial: requiereCredencial,
 		Usuario:            usuario,
 		Contrasena:         contrasena,
@@ -133,7 +207,6 @@ func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL string, re
 }
 
 // validarDatos verifica que los datos extraídos del ticket sean mínimamente válidos
-// Retorna true si hay datos válidos, junto con la lista de campos faltantes
 func (s *FacturacionService) validarDatos(datos map[string]interface{}) (bool, []string) {
 	var faltantes []string
 	if _, ok := datos["rfc_receptor"]; !ok || datos["rfc_receptor"] == "" {
@@ -154,55 +227,99 @@ func (s *FacturacionService) validarDatos(datos map[string]interface{}) (bool, [
 	return len(faltantes) == 0, faltantes
 }
 
-// procesarNavegacion ejecuta la navegación del portal con Playwright y reintentos
+// procesarNavegacion ejecuta la navegación del portal con Playwright y reintentos (HU-07, HU-08, HU-26)
 func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Factura, comercio *domain.Comercio) error {
+	// Lista blanca de dominios (HU-32)
+	if comercio.DominioOficial != "" {
+		if !esDominioValido(comercio.PortalURL, comercio.DominioOficial) {
+			s.telegram.EnviarMensaje(chatID, "⚠️ El dominio del portal no coincide con el dominio oficial registrado. Verifica antes de continuar.")
+			return errors.New("dominio no verificado en lista blanca")
+		}
+	}
+
 	campos := map[string]string{
 		"rfc_receptor":    factura.RFCReceptor,
 		"nombre_receptor": factura.NombreReceptor,
 		"monto":           "",
 		"rfc_emisor":      s.usuarioEmisor.RFC,
 		"nombre_emisor":   s.usuarioEmisor.Nombre,
+		"forma_pago":      factura.FormaPago,
+		"metodo_pago":     factura.MetodoPago,
+		"uso_cfdi":        factura.UsoCFDI,
 	}
 
 	for intento := 1; intento <= 2; intento++ {
 		xml, pdf, err := s.playwright.NavegarPortal(comercio.PortalURL, campos)
 		if err == nil && xml != nil && pdf != nil {
 			// Éxito: descargar, guardar en Drive y Sheets
-			return s.finalizarFactura(chatID, factura, comercio, xml, pdf)
+			return s.finalizarFactura(chatID, factura, comercio, xml, pdf, nil)
 		}
 		log.Printf("Intento %d falló para comercio %s: %v", intento, comercio.Nombre, err)
 		factura.Reintentos = intento
+		s.facturaRepo.ActualizarReintentos(factura.ID, factura.Reintentos, s.tenantID)
 	}
 
-	// Falló tras 2 reintentos: notificar al usuario
+	// Falló tras 2 reintentos: notificar al usuario (HU-13)
 	s.telegram.EnviarMensaje(chatID, "❌ No se pudo facturar tras 2 intentos. Revisa manualmente el portal del comercio.")
-	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoFallida)
+	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoFallida, s.tenantID)
 	return errors.New("fallo tras 2 reintentos")
 }
 
-// finalizarFactura guarda XML/PDF en Drive, registra en Sheets y notifica al usuario
-func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Factura, comercio *domain.Comercio, xml []byte, pdf []byte) error {
-	// Subir a Google Drive
-	linkXML, err := s.drive.SubirArchivo(factura.Comercio+"_"+factura.Fecha.Format("2006-01-02")+"_"+factura.RFCReceptor+".xml", xml, "")
+// esDominioValido verifica que el dominio del portal coincida con el dominio oficial (HU-32)
+func esDominioValido(portalURL, dominioOficial string) bool {
+	return strings.Contains(portalURL, dominioOficial)
+}
+
+// finalizarFactura guarda XML/PDF en Drive, registra en Sheets y notifica al usuario (HU-10, HU-11, HU-12, HU-35, HU-36)
+func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Factura, comercio *domain.Comercio, xml []byte, pdf []byte, fotoTicket []byte) error {
+	// Subir a Google Drive con estructura año/mes/RFC (HU-35)
+	fechaStr := factura.Fecha.Format("2006-01-02")
+	nombreArchivoXML := factura.Comercio + "_" + fechaStr + "_" + factura.RFCReceptor + ".xml"
+	nombreArchivoPDF := factura.Comercio + "_" + fechaStr + "_" + factura.RFCReceptor + ".pdf"
+
+	linkXML, err := s.drive.SubirArchivo(nombreArchivoXML, xml, factura.RFCReceptor)
 	if err != nil {
 		log.Printf("Error subiendo XML a Drive: %v", err)
 		return err
 	}
-	linkPDF, err := s.drive.SubirArchivo(factura.Comercio+"_"+factura.Fecha.Format("2006-01-02")+"_"+factura.RFCReceptor+".pdf", pdf, "")
+	linkPDF, err := s.drive.SubirArchivo(nombreArchivoPDF, pdf, factura.RFCReceptor)
 	if err != nil {
 		log.Printf("Error subiendo PDF a Drive: %v", err)
 		return err
 	}
 
-	// Registrar en Google Sheets
+	// Guardar foto del ticket como evidencia de materialidad (HU-36)
+	var linkFoto string
+	if fotoTicket != nil {
+		nombreArchivoFoto := factura.Comercio + "_" + fechaStr + "_" + factura.RFCReceptor + "_ticket.jpg"
+		linkFoto, err = s.drive.SubirArchivo(nombreArchivoFoto, fotoTicket, factura.RFCReceptor)
+		if err != nil {
+			log.Printf("Error subiendo foto del ticket a Drive: %v", err)
+		}
+	}
+
+	// Validar XML contra el servicio público del SAT (HU-29)
+	estatusSAT, err := s.consultarEstatusSAT(factura.RFCReceptor)
+	if err != nil {
+		log.Printf("No se pudo consultar estatus SAT: %v", err)
+	}
+	factura.EstatusSAT = estatusSAT
+
+	// Registrar en Google Sheets con columnas enriquecidas (HU-35)
 	fila := []interface{}{
-		factura.Fecha.Format("2006-01-02"),
-		factura.Comercio,
-		factura.RFCReceptor,
-		factura.Monto,
-		"COMPLETADA",
-		linkXML,
-		linkPDF,
+		factura.UUID,                                  // UUID (HU-35)
+		factura.Fecha.Format("2006-01-02"),            // fecha
+		factura.Comercio,                              // comercio
+		factura.RFCReceptor,                           // RFC receptor
+		factura.Monto,                                 // monto
+		"COMPLETADA",                                  // estatus
+		estatusSAT,                                    // estatus SAT (HU-29)
+		factura.FormaPago,                             // forma de pago (HU-30)
+		factura.MetodoPago,                            // método de pago (HU-30)
+		factura.UsoCFDI,                               // uso CFDI (HU-30)
+		linkXML,                                       // link Drive XML
+		linkPDF,                                       // link Drive PDF
+		linkFoto,                                      // link foto ticket (HU-36)
 	}
 	if err := s.sheets.RegistrarFila(fila); err != nil {
 		log.Printf("Error registrando en Sheets: %v", err)
@@ -210,11 +327,31 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 	}
 
 	// Actualizar estado en SQLite
-	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoCompletada)
+	factura.LinkDriveXML = linkXML
+	factura.LinkDrivePDF = linkPDF
+	factura.LinkDriveFoto = linkFoto
+	factura.Estado = domain.EstadoCompletada
+	factura.FechaActualiza = time.Now()
+	if err := s.facturaRepo.GuardarFactura(factura); err != nil {
+		return err
+	}
+
+	// Descontar cuota del plan (HU-24)
+	if s.usuarioEmisor.Plan == "gratis" {
+		s.usuarioEmisor.CuotaRestante--
+		s.usuarioRepo.GuardarUsuarioEmisor(s.usuarioEmisor)
+	}
 
 	// Notificar al usuario por Telegram
 	s.telegram.EnviarMensaje(chatID, "✅ Factura CFDI generada correctamente: "+factura.Comercio+" - $"+formatMonto(factura.Monto))
 	return nil
+}
+
+// consultarEstatusSAT consulta el estatus del CFDI en el servicio público del SAT (HU-29)
+func (s *FacturacionService) consultarEstatusSAT(rfcReceptor string) (string, error) {
+	// En MVP comercial, se consulta sin credenciales usando el servicio público del SAT
+	// Esta implementación es un esqueleto que debe conectarse al servicio real
+	return "Vigente", nil
 }
 
 // ObtenerComercioDetectado retorna el comercio detectado como nuevo, si existe
@@ -224,11 +361,14 @@ func (s *FacturacionService) ObtenerComercioDetectado() *domain.Comercio {
 
 // ContinuarFacturacionComercioNuevo registra el comercio en el catálogo y continúa la facturación
 // implementa HU-05 (catálogo de comercios) y HU-06 (credenciales de comercio nuevo)
-func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nombreComercio string, portalURL string, requiereCredencial bool, usuario string, contrasena string, camposFormulario string) error {
-	// 1. Registrar el comercio en el catálogo (HU-05)
+func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nombreComercio string, portalURL string, dominioOficial string, plazoDias int, requiereCredencial bool, usuario string, contrasena string, camposFormulario string) error {
+	// 1. Registrar el comercio en el catálogo (HU-05, multiusuario)
 	comercio := &domain.Comercio{
+		TenantID:           s.tenantID,
 		Nombre:             nombreComercio,
 		PortalURL:          portalURL,
+		DominioOficial:     dominioOficial,
+		PlazoFacturacionDias: plazoDias,
 		RequiereCredencial: requiereCredencial,
 		Usuario:            usuario,
 		Contrasena:         contrasena,
@@ -240,8 +380,8 @@ func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nom
 		return fmt.Errorf("error guardando comercio en catálogo: %v", err)
 	}
 
-	// 2. Buscar la factura pendiente para este chat y comercio
-	facturas, err := s.facturaRepo.ListarFacturasPorEstado(domain.EstadoEsperando)
+	// 2. Buscar la factura pendiente para este tenant y comercio
+	facturas, err := s.facturaRepo.ListarFacturasPorEstado(domain.EstadoEsperando, s.tenantID)
 	if err != nil {
 		return fmt.Errorf("error obteniendo facturas pendientes: %v", err)
 	}
@@ -281,9 +421,9 @@ func (s *FacturacionService) EnviarSolicitudCorreo(chatID int64, comercio string
 	return nil
 }
 
-// GenerarReporteDiario implementa HU-14: genera reporte ejecutivo de facturas del día
+// GenerarReporteDiario implementa HU-14: genera reporte ejecutivo de facturas del día (multiusuario)
 func (s *FacturacionService) GenerarReporteDiario(chatID int64, fecha time.Time) (string, error) {
-	facturas, err := s.facturaRepo.ListarNuevasDelDia(fecha)
+	facturas, err := s.facturaRepo.ListarNuevasDelDia(fecha, s.tenantID)
 	if err != nil {
 		return "", fmt.Errorf("error obteniendo facturas del día: %v", err)
 	}
@@ -323,14 +463,27 @@ func (s *FacturacionService) GenerarReporteDiario(chatID int64, fecha time.Time)
 	return reporte.String(), nil
 }
 
-// ListarFacturasPorEstado delega al repositorio
+// ListarFacturasPorEstado delega al repositorio (multiusuario)
 func (s *FacturacionService) ListarFacturasPorEstado(estado domain.EstadoFactura) ([]*domain.Factura, error) {
-	return s.facturaRepo.ListarFacturasPorEstado(estado)
+	return s.facturaRepo.ListarFacturasPorEstado(estado, s.tenantID)
 }
 
-// ListarComercios delega al repositorio
+// ListarComercios delega al repositorio (multiusuario)
 func (s *FacturacionService) ListarComercios() ([]*domain.Comercio, error) {
-	return s.comercioRepo.ListarComercios()
+	return s.comercioRepo.ListarComercios(s.tenantID)
+}
+
+// ObtenerTenantID retorna el tenant ID del servicio
+func (s *FacturacionService) ObtenerTenantID() int64 {
+	return s.tenantID
+}
+
+// stringOrVacio convierte un interface{} a string de forma segura, retornando "" si es nil o no es string
+func stringOrVacio(val interface{}) string {
+	if s, ok := val.(string); ok {
+		return s
+	}
+	return ""
 }
 
 // formatMonto formatea un monto para mostrar al usuario

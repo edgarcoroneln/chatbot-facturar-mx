@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"sync"
 
 	"asistente-facturacion/api/infrastructure/googledrive"
 	"asistente-facturacion/api/infrastructure/googlesheets"
@@ -16,31 +17,33 @@ import (
 	"asistente-facturacion/internal/core/services"
 )
 
-func main() {
-	log.Println("Iniciando Asistente Facturación CFDI (México)")
+// ServiceFactory crea servicios de dominio por tenant (multiusuario)
+type ServiceFactory struct {
+	repo         *sqlite.Repository
+	driveSvc     *googledrive.Service
+	sheetsSvc    *googlesheets.Service
+	smtpSvc      *smtp.Service
+	pwSvc        *playwright.Service
+	llmSvc       *llm.Service
+	bot          *telegram.Bot
+	mu           sync.Mutex
+	servicesByTenant map[int64]*tenantServices
+}
 
-	// 1. Cargar configuración desde variables de entorno
-	dbPath := getEnv("DB_PATH", "/app/data/asistente.db")
-	botToken := getEnv("TELEGRAM_BOT_TOKEN", "")
-	botMode := getEnv("TELEGRAM_MODE", "polling")
-	driveCarpetaID := getEnv("GOOGLE_DRIVE_CARPETA_ID", "")
-	sheetsID := getEnv("GOOGLE_SHEETS_ID", "")
+type tenantServices struct {
+	facturacion *services.FacturacionService
+	onboarding  *services.OnboardingService
+}
 
-	if botToken == "" {
-		log.Fatal("TELEGRAM_BOT_TOKEN no está configurado. Configúralo en .env")
-	}
-
-	// 2. Inicializar repositorio SQLite (adaptador de persistencia)
+func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID string) (*ServiceFactory, error) {
 	repo, err := sqlite.NewRepository(dbPath)
 	if err != nil {
-		log.Fatalf("Error inicializando SQLite: %v", err)
+		return nil, err
 	}
-	defer repo.Cerrar()
 
-	// 3. Inicializar adaptadores de infraestructura
 	tgBot, err := telegram.NewBot(botToken, botMode)
 	if err != nil {
-		log.Fatalf("Error inicializando Telegram bot: %v", err)
+		return nil, err
 	}
 
 	driveSvc := googledrive.NewService(driveCarpetaID)
@@ -54,11 +57,8 @@ func main() {
 	)
 
 	pwSvc := playwright.NewService(true, getEnv("PLAYWRIGHT_BROWSERS_PATH", ""))
-
-	// Iniciar Playwright/Chromium antes de usar el navegador (opcional: no bloquea el arranque)
 	if err := pwSvc.Iniciar(); err != nil {
 		log.Printf("Advertencia: Playwright/Chromium no disponible: %v", err)
-		log.Println("El sistema funcionará sin navegación autónoma de portales")
 	} else {
 		defer pwSvc.Cerrar()
 	}
@@ -71,36 +71,89 @@ func main() {
 		getEnv("LLM_FRONTERA_API_KEY", ""),
 		getEnvBool("LLM_FRONTERA_SOLO_SI_ESTRICTAMENTE_NECESARIO", true),
 	)
-
-	// Verificar conexión a Ollama (opcional, no bloquea si no está disponible)
 	if err := llmSvc.VerificarConexion(); err != nil {
 		log.Printf("Advertencia: Ollama no disponible: %v", err)
-		log.Println("El sistema funcionará con extracción manual de datos")
-	} else {
-		log.Println("Ollama conectado correctamente")
 	}
 
-	// 4. Inicializar servicios del dominio (casos de uso) con sus dependencias
-	facturacionSvc := services.NewFacturacionService(
-		repo, repo, repo,
-		tgBot, driveSvc, sheetsSvc, smtpSvc, pwSvc, llmSvc,
-	)
+	factory := &ServiceFactory{
+		repo:             repo,
+		driveSvc:         driveSvc,
+		sheetsSvc:        sheetsSvc,
+		smtpSvc:          smtpSvc,
+		pwSvc:            pwSvc,
+		llmSvc:           llmSvc,
+		bot:              tgBot,
+		servicesByTenant: make(map[int64]*tenantServices),
+	}
 
-	onboardingSvc := services.NewOnboardingService(
-		repo, tgBot, driveSvc, sheetsSvc, llmSvc,
-	)
+	// Conectar servicios al bot
+	tgBot.SetFactory(factory)
 
-	// 5. Conectar los servicios al bot de Telegram
-	tgBot.SetServicios(facturacionSvc, onboardingSvc)
+	return factory, nil
+}
 
-	// 6. Ejecutar según el modo configurado
+// getOrCreateTenantServices obtiene o crea los servicios para un tenant
+func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServices {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if ts, ok := f.servicesByTenant[tenantID]; ok {
+		return ts
+	}
+
+	ts := &tenantServices{
+		facturacion: services.NewFacturacionService(
+			tenantID, f.repo, f.repo, f.repo,
+			f.bot, f.driveSvc, f.sheetsSvc, f.smtpSvc, f.pwSvc, f.llmSvc,
+		),
+		onboarding: services.NewOnboardingService(
+			tenantID, f.repo, f.bot, f.driveSvc, f.sheetsSvc, f.llmSvc,
+		),
+	}
+	f.servicesByTenant[tenantID] = ts
+	return ts
+}
+
+// GetOrCreateTenantServicesByChatID implementa ServiceFactory: busca el tenant_id por chat_id y retorna los servicios
+func (f *ServiceFactory) GetOrCreateTenantServicesByChatID(chatID int64) (*services.FacturacionService, *services.OnboardingService, int64, error) {
+	// Buscar el usuario por chat_id para obtener el tenant_id
+	usuario, err := f.repo.ObtenerUsuarioPorChatID(chatID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	ts := f.getOrCreateTenantServices(usuario.TenantID)
+	return ts.facturacion, ts.onboarding, usuario.TenantID, nil
+}
+
+func main() {
+	log.Println("Iniciando Asistente Facturación CFDI (México) - MVP Comercial")
+
+	// 1. Cargar configuración desde variables de entorno
+	dbPath := getEnv("DB_PATH", "/app/data/asistente.db")
+	botToken := getEnv("TELEGRAM_BOT_TOKEN", "")
+	botMode := getEnv("TELEGRAM_MODE", "polling")
+	driveCarpetaID := getEnv("GOOGLE_DRIVE_CARPETA_ID", "")
+	sheetsID := getEnv("GOOGLE_SHEETS_ID", "")
+
+	if botToken == "" {
+		log.Fatal("TELEGRAM_BOT_TOKEN no está configurado. Configúralo en .env")
+	}
+
+	// 2. Crear fábrica de servicios
+	factory, err := NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID)
+	if err != nil {
+		log.Fatalf("Error inicializando fábrica de servicios: %v", err)
+	}
+	defer factory.repo.Cerrar()
+
+	// 3. Ejecutar según el modo configurado
 	switch botMode {
 	case "webhook":
 		log.Println("Modo webhook activado")
-		tgBot.IniciarWebhook("") // URL se configura en producción
+		factory.bot.IniciarWebhook("")
 	case "polling":
 		log.Println("Modo polling activado (local)")
-		tgBot.IniciarPolling()
+		factory.bot.IniciarPolling()
 	default:
 		log.Fatalf("Modo de Telegram no válido: %s", botMode)
 	}

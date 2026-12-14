@@ -19,7 +19,7 @@ func TestFacturacionService_ProcesarTicket_UsuarioNoConfigurado(t *testing.T) {
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
@@ -38,13 +38,13 @@ func TestFacturacionService_ProcesarTicket_LLMFalla(t *testing.T) {
 	mockRepo := NewMockFacturaRepository()
 	mockComercioRepo := NewMockComercioRepository()
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(false)
 	mockSheets := NewMockSheetsService(false)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
@@ -63,13 +63,13 @@ func TestFacturacionService_ProcesarTicket_DatosIncompletos(t *testing.T) {
 	mockRepo := NewMockFacturaRepository()
 	mockComercioRepo := NewMockComercioRepository()
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(false)
 	mockSheets := NewMockSheetsService(false)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
@@ -88,20 +88,20 @@ func TestFacturacionService_ProcesarTicket_ComercioNuevo(t *testing.T) {
 	mockComercioRepo := NewMockComercioRepository()
 	mockComercioRepo.obtenerNotFound = true // simula comercio no encontrado
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(false)
 	mockSheets := NewMockSheetsService(false)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err != nil {
 		t.Fatalf("no esperaba error para comercio nuevo: %v", err)
 	}
-	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoEsperando)
+	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoEsperando, 0)
 	if len(facturas) != 1 {
 		t.Fatalf("esperaba 1 factura en ESPERANDO_USUARIO, obtuve %d", len(facturas))
 	}
@@ -121,21 +121,21 @@ func TestFacturacionService_ProcesarTicket_FlujoExitoso(t *testing.T) {
 		RequiereCredencial: false,
 	})
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(true)
 	mockSheets := NewMockSheetsService(true)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 	mockPlaywright.SetResultado([]byte("<xml>factura</xml>"), []byte("%PDF-1.4 factura"), nil)
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err != nil {
 		t.Fatalf("no esperaba error en flujo exitoso: %v", err)
 	}
-	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoCompletada)
+	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoCompletada, 0)
 	if len(facturas) != 1 {
 		t.Fatalf("esperaba 1 factura COMPLETADA, obtuve %d", len(facturas))
 	}
@@ -161,21 +161,21 @@ func TestFacturacionService_ProcesarTicket_PlaywrightFallaTras2Reintentos(t *tes
 		RequiereCredencial: false,
 	})
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(true)
 	mockSheets := NewMockSheetsService(true)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 	mockPlaywright.SetResultado(nil, nil, errors.New("portal no responde"))
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.ProcesarTicket(12345, []byte("ticket-foto"))
 	if err == nil {
 		t.Fatal("esperaba error tras 2 reintentos fallidos")
 	}
-	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoFallida)
+	facturas, _ := mockRepo.ListarFacturasPorEstado(domain.EstadoFallida, 0)
 	if len(facturas) != 1 {
 		t.Fatalf("esperaba 1 factura FALLIDA, obtuve %d", len(facturas))
 	}
@@ -186,14 +186,14 @@ func TestFacturacionService_EnviarSolicitudCorreo_SinCorreo(t *testing.T) {
 	mockRepo := NewMockFacturaRepository()
 	mockComercioRepo := NewMockComercioRepository()
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(false)
 	mockSheets := NewMockSheetsService(false)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.EnviarSolicitudCorreo(12345, "Tienda X", "", "XEXX010101000", "Juan", 100.0, "2026-12-10")
@@ -207,14 +207,14 @@ func TestFacturacionService_EnviarSolicitudCorreo_Exitoso(t *testing.T) {
 	mockRepo := NewMockFacturaRepository()
 	mockComercioRepo := NewMockComercioRepository()
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
-	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true})
+	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{RFC: "XEXX010101000", Nombre: "Juan", Configurado: true, ConsentimientoPrivacidad: true})
 	mockDrive := NewMockDriveService(false)
 	mockSheets := NewMockSheetsService(false)
 	mockSmtp := NewMockCorreoService()
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	err := svc.EnviarSolicitudCorreo(12345, "Tienda X", "tienda@email.com", "XEXX010101000", "Juan Emisor", 100.0, "2026-12-10")
@@ -240,7 +240,7 @@ func TestFacturacionService_GenerarReporteDiario_SinFacturas(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -264,7 +264,7 @@ func TestFacturacionService_GenerarReporteDiario_ConFacturas(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(mockRepo, mockComercioRepo, mockUsuarioRepo,
+	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm)
 
 	fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -303,16 +303,16 @@ func TestOnboardingService_ConfigurarUsuarioEmisor_Valido(t *testing.T) {
 	mockSheets := NewMockSheetsService(false)
 	mockLlm := NewMockLLMService()
 
-	svc := NewOnboardingService(mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+	svc := NewOnboardingService(0,mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
 
-	err := svc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com")
+	err := svc.ConfigurarUsuarioEmisor("XEXX010101000", "Juan Perez", "601", "06500", "juan@email.com", 12345)
 	if err != nil {
 		t.Fatalf("no esperaba error: %v", err)
 	}
-	if !mockUsuarioRepo.ExisteUsuarioEmisor() {
+	if !mockUsuarioRepo.ExisteUsuarioEmisor(0) {
 		t.Fatal("esperaba que el usuario exista después de guardar")
 	}
-	u, _ := mockUsuarioRepo.ObtenerUsuarioEmisor()
+	u, _ := mockUsuarioRepo.ObtenerUsuarioEmisor(0)
 	if !u.Configurado {
 		t.Fatal("esperaba usuario configurado")
 	}
@@ -328,11 +328,11 @@ func TestOnboardingService_ConfigurarUsuarioEmisor_RFCInvalido(t *testing.T) {
 	mockSheets := NewMockSheetsService(false)
 	mockLlm := NewMockLLMService()
 
-	svc := NewOnboardingService(mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+	svc := NewOnboardingService(0,mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
 
 	rfcsInvalidos := []string{"", "ABC", "1234567890123", "lowercase123XYZ", "ABCD123456XY!"}
 	for _, rfc := range rfcsInvalidos {
-		err := svc.ConfigurarUsuarioEmisor(rfc, "Nombre", "601", "06500", "correo@email.com")
+		err := svc.ConfigurarUsuarioEmisor(rfc, "Nombre", "601", "06500", "correo@email.com", 12345)
 		if err == nil {
 			t.Fatalf("esperaba error para RFC inválido: %s", rfc)
 		}
@@ -346,11 +346,11 @@ func TestOnboardingService_ConfigurarUsuarioEmisor_CPInvalido(t *testing.T) {
 	mockSheets := NewMockSheetsService(false)
 	mockLlm := NewMockLLMService()
 
-	svc := NewOnboardingService(mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
+	svc := NewOnboardingService(0,mockUsuarioRepo, mockTelegram, mockDrive, mockSheets, mockLlm)
 
 	cpsInvalidos := []string{"", "1234", "123456", "abcde", "12a45"}
 	for _, cp := range cpsInvalidos {
-		err := svc.ConfigurarUsuarioEmisor("XEXX010101000", "Nombre", "601", cp, "correo@email.com")
+		err := svc.ConfigurarUsuarioEmisor("XEXX010101000", "Nombre", "601", cp, "correo@email.com", 12345)
 		if err == nil {
 			t.Fatalf("esperaba error para CP inválido: %s", cp)
 		}
