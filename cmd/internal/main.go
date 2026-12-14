@@ -77,18 +77,15 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encr
 		log.Printf("Advertencia: Ollama no disponible: %v", err)
 	}
 
-	// Clave maestra de cifrado (debe ser 32 bytes para AES-256)
+	// Clave maestra de cifrado (requerida para AES-256-GCM, HU-23)
 	var key []byte
 	if encryptionKey != "" {
 		key = []byte(encryptionKey)
 		if len(key) != 32 {
-			log.Printf("Advertencia: ENCRYPTION_KEY debe tener 32 bytes, se usará clave por defecto (insegura para producción)")
-			key = nil
+			log.Fatalf("ENCRYPTION_KEY debe tener exactamente 32 bytes (256 bits). Longitud actual: %d", len(key))
 		}
-	}
-	if key == nil {
-		// Clave por defecto solo para desarrollo (NO usar en producción)
-		key = []byte("0123456789abcdef0123456789abcdef")
+	} else {
+		log.Fatal("ENCRYPTION_KEY no está configurada. Defínela en .env con 32 bytes exactos.")
 	}
 
 	factory := &ServiceFactory{

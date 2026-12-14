@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -33,14 +35,58 @@ const (
 
 // Bot implementa el bot de Telegram con polling y botones inline (multiusuario)
 type Bot struct {
-	api             *tgbotapi.BotAPI
-	token           string
-	mode            string
-	factory         ServiceFactory                          // fábrica de servicios por tenant
-	chatID          int64                                   // chat ID del usuario propietario (legacy)
-	estadosUsuarios map[int64]EstadoUsuario                 // estado de configuración por usuario
-	datosUsuario    map[int64]map[string]string             // datos temporales del usuario en configuración
-	comercioPendiente map[int64]string                        // comercio pendiente de configurar por usuario
+	api                 *tgbotapi.BotAPI
+	token               string
+	mode                string
+	factory             ServiceFactory                          // fábrica de servicios por tenant
+	chatID              int64                                   // chat ID del usuario propietario (legacy)
+	estadosUsuarios     map[int64]EstadoUsuario                 // estado de configuración por usuario
+	datosUsuario        map[int64]map[string]string             // datos temporales del usuario en configuración
+	comercioPendiente   map[int64]string                        // comercio pendiente de configurar por usuario
+	chatIDsAutorizados  map[int64]bool                          // lista blanca de chat_ids autorizados (V-03)
+	rateLimiter         *RateLimiter                            // rate limiting por usuario (V-04)
+	seguridadMu         sync.Mutex                              // protege chatIDsAutorizados
+}
+
+// RateLimiter implementa control de tasa de mensajes por usuario (V-04)
+type RateLimiter struct {
+	mu          sync.Mutex
+	mensajes    map[int64][]time.Time // timestamps de mensajes por chat_id
+	limite      int                   // máximo de mensajes por ventana
+	ventana     time.Duration         // ventana de tiempo
+}
+
+// NewRateLimiter crea un rate limiter
+func NewRateLimiter(limite int, ventana time.Duration) *RateLimiter {
+	return &RateLimiter{
+		mensajes: make(map[int64][]time.Time),
+		limite:   limite,
+		ventana:  ventana,
+	}
+}
+
+// Permitir verifica si un mensaje está permitido según el rate limit
+func (r *RateLimiter) Permitir(chatID int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now()
+	corte := now.Add(-r.ventana)
+
+	// Filtrar mensajes dentro de la ventana
+	var validos []time.Time
+	for _, t := range r.mensajes[chatID] {
+		if t.After(corte) {
+			validos = append(validos, t)
+		}
+	}
+
+	if len(validos) >= r.limite {
+		return false // excedió el límite
+	}
+
+	r.mensajes[chatID] = append(validos, now)
+	return true
 }
 
 // ServiceFactory se define en cmd/internal/main.go (interfaz para evitar import circular)
@@ -60,12 +106,14 @@ func NewBot(token, mode string) (*Bot, error) {
 	log.Printf("Autorizado en cuenta %s", api.Self.UserName)
 
 	return &Bot{
-		api:             api,
-		token:           token,
-		mode:            mode,
-		estadosUsuarios:  make(map[int64]EstadoUsuario),
-		datosUsuario:     make(map[int64]map[string]string),
-		comercioPendiente: make(map[int64]string),
+		api:                api,
+		token:              token,
+		mode:               mode,
+		estadosUsuarios:    make(map[int64]EstadoUsuario),
+		datosUsuario:       make(map[int64]map[string]string),
+		comercioPendiente:  make(map[int64]string),
+		chatIDsAutorizados: make(map[int64]bool),
+		rateLimiter:        NewRateLimiter(30, time.Minute), // 30 mensajes por minuto por usuario
 	}, nil
 }
 
@@ -96,6 +144,24 @@ func (b *Bot) IniciarPolling() error {
 		}
 
 		chatID := update.Message.Chat.ID
+
+		// Verificación de seguridad: lista blanca de chat_ids autorizados (V-03)
+		if !b.estaAutorizado(chatID) {
+			// Permitir solo /start para registro inicial
+			if update.Message.IsCommand() && update.Message.Command() == "start" {
+				b.registrarChatIDAutorizado(chatID)
+				b.enviarMenuPrincipal(chatID)
+			} else {
+				b.EnviarMensaje(chatID, "⚠️ No estás autorizado para usar este bot. Contacta al administrador.")
+			}
+			continue
+		}
+
+		// Verificación de seguridad: rate limiting por usuario (V-04)
+		if !b.rateLimiter.Permitir(chatID) {
+			b.EnviarMensaje(chatID, "⚠️ Has excedido el límite de mensajes. Intenta de nuevo en un minuto.")
+			continue
+		}
 
 		// Registrar el chat ID del primer usuario que interactúe (legacy)
 		if b.chatID == 0 {
@@ -1337,6 +1403,29 @@ func validarRFCMexicano(rfc string) bool {
 // ObtenerChatID retorna el chat ID registrado
 func (b *Bot) ObtenerChatID() int64 {
 	return b.chatID
+}
+
+// estaAutorizado verifica si un chat_id está en la lista blanca (V-03)
+func (b *Bot) estaAutorizado(chatID int64) bool {
+	b.seguridadMu.Lock()
+	defer b.seguridadMu.Unlock()
+	return b.chatIDsAutorizados[chatID]
+}
+
+// registrarChatIDAutorizado agrega un chat_id a la lista blanca (V-03)
+func (b *Bot) registrarChatIDAutorizado(chatID int64) {
+	b.seguridadMu.Lock()
+	defer b.seguridadMu.Unlock()
+	b.chatIDsAutorizados[chatID] = true
+	log.Printf("Chat ID autorizado: %d", chatID)
+}
+
+// DesautorizarChatID elimina un chat_id de la lista blanca (V-03)
+func (b *Bot) DesautorizarChatID(chatID int64) {
+	b.seguridadMu.Lock()
+	defer b.seguridadMu.Unlock()
+	delete(b.chatIDsAutorizados, chatID)
+	log.Printf("Chat ID desautorizado: %d", chatID)
 }
 
 // getEstadoUsuario retorna el estado actual de configuración del usuario
