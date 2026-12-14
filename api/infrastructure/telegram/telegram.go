@@ -154,16 +154,42 @@ func (b *Bot) IniciarPolling() error {
 		}
 
 		chatID := update.Message.Chat.ID
+		comando := ""
+		if update.Message.IsCommand() {
+			comando = update.Message.Command()
+		}
 
-		// Verificación de seguridad: lista blanca de chat_ids autorizados (V-03)
-		if !b.estaAutorizado(chatID) {
-			// Permitir solo /start para registro inicial
-			if update.Message.IsCommand() && update.Message.Command() == "start" {
+		// /start y /config siempre funcionan, sin importar autorización ni tenant
+		if comando == "start" {
+			if !b.estaAutorizado(chatID) {
 				b.registrarChatIDAutorizado(chatID)
-				b.enviarMenuPrincipal(chatID)
-			} else {
-				b.EnviarMensaje(chatID, "⚠️ No estás autorizado para usar este bot. Contacta al administrador.")
 			}
+			b.enviarMenuPrincipal(chatID)
+			continue
+		}
+		if comando == "config" {
+			if !b.estaAutorizado(chatID) {
+				b.EnviarMensaje(chatID, "⚠️ Primero envía /start para registrar tu cuenta, luego usa /config.")
+				continue
+			}
+			// Verificar rate limiting
+			if !b.rateLimiter.Permitir(chatID) {
+				b.EnviarMensaje(chatID, "⚠️ Has excedido el límite de mensajes. Intenta de nuevo en un minuto.")
+				continue
+			}
+			// Para /config solo necesitamos onboardingSvc y tenantID
+			_, onboardingSvc, tenantID, err := b.getServiciosParaChat(chatID)
+			if err != nil {
+				b.EnviarMensaje(chatID, "⚠️ No se pudo obtener tu cuenta. Envía /start primero.")
+				continue
+			}
+			b.iniciarConfiguracion(chatID, onboardingSvc, tenantID, chatID)
+			continue
+		}
+
+		// Para cualquier otra cosa, requerir autorización y tenant
+		if !b.estaAutorizado(chatID) {
+			b.EnviarMensaje(chatID, "⚠️ No estás autorizado para usar este bot. Envía /start para registrarte.")
 			continue
 		}
 
@@ -182,12 +208,7 @@ func (b *Bot) IniciarPolling() error {
 		// Obtener servicios del tenant asociado a este chat_id
 		facturacionSvc, onboardingSvc, tenantID, err := b.getServiciosParaChat(chatID)
 		if err != nil {
-			// Si no hay tenant aún, solo permitir /start
-			if update.Message.IsCommand() && update.Message.Command() == "start" {
-				b.enviarMenuPrincipal(chatID)
-			} else {
-				b.EnviarMensaje(chatID, "⚠️ Primero configura tu cuenta con /start y completa el onboarding con /config.")
-			}
+			b.EnviarMensaje(chatID, "⚠️ Primero configura tu cuenta con /start y completa el onboarding con /config.")
 			continue
 		}
 
