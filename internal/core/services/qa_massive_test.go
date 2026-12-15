@@ -17,11 +17,11 @@ func TestMassive_HU03_ValidarDatos_CasosValidos(t *testing.T) {
 	validos := 0
 	for i := 0; i < 100; i++ {
 		datos := map[string]interface{}{
-			"rfc_receptor":   "XEXX010101000",
+			"rfc_receptor":    "XEXX010101000",
 			"nombre_receptor": "Cliente " + string(rune('A'+i%26)),
-			"monto":          float64(i * 10),
-			"fecha":          "2026-12-10",
-			"comercio":       "Comercio " + string(rune('A'+i%26)),
+			"monto":           float64(i*10 + 10),
+			"fecha":           "2026-12-10",
+			"comercio":        "Comercio " + string(rune('A'+i%26)),
 		}
 		ok, _ := s.validarDatos(datos)
 		if ok {
@@ -35,15 +35,15 @@ func TestMassive_HU03_ValidarDatos_CasosValidos(t *testing.T) {
 
 func TestMassive_HU03_ValidarDatos_CasosInvalidos(t *testing.T) {
 	s := &FacturacionService{}
-	camposOpcionales := []string{"rfc_receptor", "nombre_receptor", "monto", "fecha", "comercio"}
+	camposOpcionales := []string{"monto", "fecha", "comercio"} // datos del ticket; el receptor sale de la cuenta
 	invalidos := 0
 	for i := 0; i < 100; i++ {
 		datos := map[string]interface{}{
-			"rfc_receptor":   "XEXX010101000",
+			"rfc_receptor":    "XEXX010101000",
 			"nombre_receptor": "Cliente",
-			"monto":          100.0,
-			"fecha":          "2026-12-10",
-			"comercio":       "Tienda",
+			"monto":           100.0,
+			"fecha":           "2026-12-10",
+			"comercio":        "Tienda",
 		}
 		// Remover un campo diferente en cada iteración
 		delete(datos, camposOpcionales[i%len(camposOpcionales)])
@@ -59,17 +59,17 @@ func TestMassive_HU03_ValidarDatos_CasosInvalidos(t *testing.T) {
 
 func TestMassive_HU03_ValidarDatos_MontoCero(t *testing.T) {
 	s := &FacturacionService{}
-	// monto = 0 es válido (la clave existe)
+	// total = 0 significa que no se pudo leer del ticket: no se puede pedir la factura
 	datos := map[string]interface{}{
-		"rfc_receptor":   "XEXX010101000",
+		"rfc_receptor":    "XEXX010101000",
 		"nombre_receptor": "Cliente",
-		"monto":          0.0,
-		"fecha":          "2026-12-10",
-		"comercio":       "Tienda",
+		"monto":           0.0,
+		"fecha":           "2026-12-10",
+		"comercio":        "Tienda",
 	}
 	ok, _ := s.validarDatos(datos)
-	if !ok {
-		t.Fatal("monto 0 debería ser válido (clave presente)")
+	if ok {
+		t.Fatal("total 0 debe reportarse como dato faltante del ticket")
 	}
 }
 
@@ -193,7 +193,7 @@ func TestMassive_HU08_Reintentos_DosFallos(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockPlaywright.SetResultado(nil, nil, errors.New("fallo simulado"))
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+		svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
@@ -244,7 +244,7 @@ func TestMassive_HU08_Reintentos_ExitoEnSegundoIntento(t *testing.T) {
 			mockPlaywright.SetResultado([]byte("<xml/>"), []byte("%PDF"), nil)
 		}
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+		svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		err := svc.ProcesarTicket(12345, []byte("ticket"))
@@ -370,7 +370,7 @@ func TestMassive_HU19_Telegram_EstadosUsuario(t *testing.T) {
 	mockPlaywright := NewMockPlaywrightService()
 	mockLlm := NewMockLLMService()
 
-	svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+	svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 		mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 	// Verificar que el servicio se crea correctamente con mocks
@@ -404,7 +404,7 @@ func TestMassive_HU09_Correo_EnviarSolicitud(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockLlm := NewMockLLMService()
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+		svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		correo := "tienda" + string(rune('0'+i%10)) + "@email.com"
@@ -438,7 +438,7 @@ func TestMassive_HU14_ReporteDiario(t *testing.T) {
 		mockPlaywright := NewMockPlaywrightService()
 		mockLlm := NewMockLLMService()
 
-		svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+		svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 			mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 		fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -446,11 +446,11 @@ func TestMassive_HU14_ReporteDiario(t *testing.T) {
 		// Agregar algunas facturas del día
 		for j := 0; j < i%5; j++ {
 			f := &domain.Factura{
-				Comercio:       "Comercio " + string(rune('A'+j%26)),
-				RFCReceptor:    "XEXX010101000",
-				Monto:          float64(j * 10),
-				Estado:         domain.EstadoCompletada,
-				FechaCreacion:  fecha,
+				Comercio:      "Comercio " + string(rune('A'+j%26)),
+				RFCReceptor:   "XEXX010101000",
+				Monto:         float64(j * 10),
+				Estado:        domain.EstadoCompletada,
+				FechaCreacion: fecha,
 			}
 			mockRepo.GuardarFactura(f)
 		}

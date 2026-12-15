@@ -25,23 +25,23 @@ type MockFacturaRepository struct {
 	listarErr     error
 	guardarErr    error
 	// HU-33: Casos Manuales
-	casosManuales     map[int64]*domain.CasoManual
-	casosNextID       int64
+	casosManuales map[int64]*domain.CasoManual
+	casosNextID   int64
 	// HU-34: Métricas de Éxito
-	metricasExito     map[string]*domain.MetricaExito // clave: comercio_fecha
+	metricasExito map[string]*domain.MetricaExito // clave: comercio_fecha
 	// HU-34: Canarios Diarios
-	canariosDiarios   []*domain.CanarioDiario
-	canariosNextID    int64
+	canariosDiarios []*domain.CanarioDiario
+	canariosNextID  int64
 }
 
 func NewMockFacturaRepository() *MockFacturaRepository {
 	return &MockFacturaRepository{
-		facturas:      make(map[int64]*domain.Factura),
-		nextID:        1,
-		actualizarOK:  true,
-		casosManuales: make(map[int64]*domain.CasoManual),
-		casosNextID:   1,
-		metricasExito: make(map[string]*domain.MetricaExito),
+		facturas:        make(map[int64]*domain.Factura),
+		nextID:          1,
+		actualizarOK:    true,
+		casosManuales:   make(map[int64]*domain.CasoManual),
+		casosNextID:     1,
+		metricasExito:   make(map[string]*domain.MetricaExito),
 		canariosDiarios: make([]*domain.CanarioDiario, 0),
 		canariosNextID:  1,
 	}
@@ -312,15 +312,15 @@ func (m *MockFacturaRepository) ContarCanariosFallidosUltimaSemana(tenantID int6
 
 // MockComercioRepository implementa ComercioRepository en memoria para tests
 type MockComercioRepository struct {
-	mu               sync.Mutex
-	comercios        map[string]*domain.Comercio
-	nextID           int64
-	guardarCalled    int
-	obtenerCalled    int
-	listarCalled     int
-	guardarErr       error
-	obtenerErr       error
-	obtenerNotFound  bool
+	mu              sync.Mutex
+	comercios       map[string]*domain.Comercio
+	nextID          int64
+	guardarCalled   int
+	obtenerCalled   int
+	listarCalled    int
+	guardarErr      error
+	obtenerErr      error
+	obtenerNotFound bool
 }
 
 func NewMockComercioRepository() *MockComercioRepository {
@@ -386,14 +386,14 @@ func (m *MockComercioRepository) ListarComercios(tenantID int64) ([]*domain.Come
 
 // MockUsuarioEmisorRepository implementa UsuarioEmisorRepository en memoria para tests
 type MockUsuarioEmisorRepository struct {
-	mu             sync.Mutex
-	usuario        *domain.UsuarioEmisor
-	existe         bool
-	guardarCalled  int
-	obtenerCalled  int
-	existeCalled   int
-	guardarErr     error
-	obtenerErr     error
+	mu            sync.Mutex
+	usuario       *domain.UsuarioEmisor
+	existe        bool
+	guardarCalled int
+	obtenerCalled int
+	existeCalled  int
+	guardarErr    error
+	obtenerErr    error
 }
 
 func NewMockUsuarioEmisorRepository() *MockUsuarioEmisorRepository {
@@ -454,15 +454,15 @@ func (m *MockUsuarioEmisorRepository) ObtenerTenantPorChatID(chatID int64) (int6
 
 // --- MockRFCEmisorRepository (HU-38: Multi-RFC) ---
 type MockRFCEmisorRepository struct {
-	mu             sync.Mutex
-	rfcs           map[int64]*domain.RFCEmisor
-	nextID         int64
-	guardarCalled  int
-	obtenerCalled  int
-	listarCalled   int
-	guardarErr     error
-	obtenerErr     error
-	listarErr      error
+	mu            sync.Mutex
+	rfcs          map[int64]*domain.RFCEmisor
+	nextID        int64
+	guardarCalled int
+	obtenerCalled int
+	listarCalled  int
+	guardarErr    error
+	obtenerErr    error
+	listarErr     error
 }
 
 func NewMockRFCEmisorRepository() *MockRFCEmisorRepository {
@@ -569,13 +569,20 @@ func (m *MockRFCEmisorRepository) EliminarRFCEmisor(id int64, tenantID int64) er
 
 // MockTelegramService implementa TelegramService para tests
 type MockTelegramService struct {
-	mu                   sync.Mutex
-	mensajesEnviados     []struct{ chatID int64; texto string }
-	documentosEnviados   []struct{ chatID int64; nombre string; contenido []byte }
-	pollingCalled        bool
-	webhookCalled        bool
-	enviarErr            error
-	serviciosSet         bool
+	mu               sync.Mutex
+	mensajesEnviados []struct {
+		chatID int64
+		texto  string
+	}
+	documentosEnviados []struct {
+		chatID    int64
+		nombre    string
+		contenido []byte
+	}
+	pollingCalled bool
+	webhookCalled bool
+	enviarErr     error
+	serviciosSet  bool
 }
 
 func NewMockTelegramService() *MockTelegramService {
@@ -588,14 +595,21 @@ func (m *MockTelegramService) EnviarMensaje(chatID int64, texto string) error {
 	if m.enviarErr != nil {
 		return m.enviarErr
 	}
-	m.mensajesEnviados = append(m.mensajesEnviados, struct{ chatID int64; texto string }{chatID, texto})
+	m.mensajesEnviados = append(m.mensajesEnviados, struct {
+		chatID int64
+		texto  string
+	}{chatID, texto})
 	return nil
 }
 
 func (m *MockTelegramService) EnviarDocumento(chatID int64, archivo []byte, nombreArchivo string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.documentosEnviados = append(m.documentosEnviados, struct{ chatID int64; nombre string; contenido []byte }{chatID, nombreArchivo, archivo})
+	m.documentosEnviados = append(m.documentosEnviados, struct {
+		chatID    int64
+		nombre    string
+		contenido []byte
+	}{chatID, nombreArchivo, archivo})
 	return nil
 }
 
@@ -619,10 +633,16 @@ func (m *MockTelegramService) SetServicios(facturacionSvc, onboardingSvc interfa
 	m.serviciosSet = true
 }
 
-func (m *MockTelegramService) ObtenerMensajesEnviados() []struct{ chatID int64; texto string } {
+func (m *MockTelegramService) ObtenerMensajesEnviados() []struct {
+	chatID int64
+	texto  string
+} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]struct{ chatID int64; texto string }{}, m.mensajesEnviados...)
+	return append([]struct {
+		chatID int64
+		texto  string
+	}{}, m.mensajesEnviados...)
 }
 
 func (m *MockTelegramService) ContarMensajes() int {
@@ -633,11 +653,18 @@ func (m *MockTelegramService) ContarMensajes() int {
 
 // MockDriveService implementa DriveService para tests
 type MockDriveService struct {
-	mu             sync.Mutex
-	archivosSubidos []struct{ nombre string; contenido []byte; carpetaID string }
-	carpetasCreadas []struct{ nombre string; padreID string }
-	autenticado    bool
-	subirErr       error
+	mu              sync.Mutex
+	archivosSubidos []struct {
+		nombre    string
+		contenido []byte
+		carpetaID string
+	}
+	carpetasCreadas []struct {
+		nombre  string
+		padreID string
+	}
+	autenticado     bool
+	subirErr        error
 	crearCarpetaErr error
 }
 
@@ -654,7 +681,11 @@ func (m *MockDriveService) SubirArchivo(nombreArchivo string, contenido []byte, 
 	if !m.autenticado {
 		return "", fmt.Errorf("no autenticado")
 	}
-	m.archivosSubidos = append(m.archivosSubidos, struct{ nombre string; contenido []byte; carpetaID string }{nombreArchivo, contenido, carpetaID})
+	m.archivosSubidos = append(m.archivosSubidos, struct {
+		nombre    string
+		contenido []byte
+		carpetaID string
+	}{nombreArchivo, contenido, carpetaID})
 	return fmt.Sprintf("https://drive.google.com/file/d/%s/view", nombreArchivo), nil
 }
 
@@ -667,17 +698,20 @@ func (m *MockDriveService) CrearCarpeta(nombre string, carpetaPadreID string) (s
 	if !m.autenticado {
 		return "", fmt.Errorf("no autenticado")
 	}
-	m.carpetasCreadas = append(m.carpetasCreadas, struct{ nombre string; padreID string }{nombre, carpetaPadreID})
+	m.carpetasCreadas = append(m.carpetasCreadas, struct {
+		nombre  string
+		padreID string
+	}{nombre, carpetaPadreID})
 	return "folder_" + nombre, nil
 }
 
 // MockSheetsService implementa SheetsService para tests
 type MockSheetsService struct {
-	mu             sync.Mutex
+	mu               sync.Mutex
 	filasRegistradas [][]interface{}
-	columnas       []string
-	autenticado    bool
-	registrarErr   error
+	columnas         []string
+	autenticado      bool
+	registrarErr     error
 }
 
 func NewMockSheetsService(autenticado bool) *MockSheetsService {
@@ -706,10 +740,22 @@ func (m *MockSheetsService) ExisteHoja() bool {
 // MockCorreoService implementa CorreoService para tests
 type MockCorreoService struct {
 	mu              sync.Mutex
-	correosEnviados []struct{ destinatario string; asunto string; cuerpo string; adjuntos []ports.Adjunto }
-	solicitudesEnviadas []struct{ destinatario string; comercio string; rfcEmisor string; nombreEmisor string; monto float64; fecha string }
-	enviarErr       error
-	solicitudErr    error
+	correosEnviados []struct {
+		destinatario string
+		asunto       string
+		cuerpo       string
+		adjuntos     []ports.Adjunto
+	}
+	solicitudesEnviadas []struct {
+		destinatario string
+		comercio     string
+		rfcEmisor    string
+		nombreEmisor string
+		monto        float64
+		fecha        string
+	}
+	enviarErr    error
+	solicitudErr error
 }
 
 func NewMockCorreoService() *MockCorreoService {
@@ -722,7 +768,12 @@ func (m *MockCorreoService) Enviar(destinatario string, asunto string, cuerpo st
 	if m.enviarErr != nil {
 		return m.enviarErr
 	}
-	m.correosEnviados = append(m.correosEnviados, struct{ destinatario string; asunto string; cuerpo string; adjuntos []ports.Adjunto }{destinatario, asunto, cuerpo, adjuntos})
+	m.correosEnviados = append(m.correosEnviados, struct {
+		destinatario string
+		asunto       string
+		cuerpo       string
+		adjuntos     []ports.Adjunto
+	}{destinatario, asunto, cuerpo, adjuntos})
 	return nil
 }
 
@@ -732,21 +783,31 @@ func (m *MockCorreoService) EnviarSolicitudFactura(destinatario string, comercio
 	if m.solicitudErr != nil {
 		return m.solicitudErr
 	}
-	m.solicitudesEnviadas = append(m.solicitudesEnviadas, struct{ destinatario string; comercio string; rfcEmisor string; nombreEmisor string; monto float64; fecha string }{destinatario, comercio, rfcEmisor, nombreEmisor, monto, fecha})
+	m.solicitudesEnviadas = append(m.solicitudesEnviadas, struct {
+		destinatario string
+		comercio     string
+		rfcEmisor    string
+		nombreEmisor string
+		monto        float64
+		fecha        string
+	}{destinatario, comercio, rfcEmisor, nombreEmisor, monto, fecha})
 	return nil
 }
 
 // MockPlaywrightService implementa PlaywrightService para tests
 type MockPlaywrightService struct {
-	mu             sync.Mutex
-	navegaciones   []struct{ url string; campos map[string]string }
-	resultadoXML   []byte
-	resultadoPDF   []byte
-	navegacionErr  error
-	captchaErr     error
-	captchaImagen  []byte
-	iniciado       bool
-	cerrado        bool
+	mu           sync.Mutex
+	navegaciones []struct {
+		url    string
+		campos map[string]string
+	}
+	resultadoXML  []byte
+	resultadoPDF  []byte
+	navegacionErr error
+	captchaErr    error
+	captchaImagen []byte
+	iniciado      bool
+	cerrado       bool
 }
 
 func NewMockPlaywrightService() *MockPlaywrightService {
@@ -756,7 +817,10 @@ func NewMockPlaywrightService() *MockPlaywrightService {
 func (m *MockPlaywrightService) NavegarPortal(url string, campos map[string]string) ([]byte, []byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.navegaciones = append(m.navegaciones, struct{ url string; campos map[string]string }{url, campos})
+	m.navegaciones = append(m.navegaciones, struct {
+		url    string
+		campos map[string]string
+	}{url, campos})
 	if m.navegacionErr != nil {
 		return nil, nil, m.navegacionErr
 	}
@@ -804,37 +868,37 @@ func (m *MockPlaywrightService) SetCaptcha(imagen []byte, err error) {
 
 // MockLLMService implementa LLMService para tests
 type MockLLMService struct {
-	mu                sync.Mutex
-	datosTicket       map[string]interface{}
-	datosCarta        map[string]interface{}
-	clasificacion     map[string]interface{}
-	extraerErr        error
-	clasificarErr     error
-	extraerCalled     int
+	mu            sync.Mutex
+	datosTicket   map[string]interface{}
+	datosCarta    map[string]interface{}
+	clasificacion map[string]interface{}
+	extraerErr    error
+	clasificarErr error
+	extraerCalled int
 }
 
 func NewMockLLMService() *MockLLMService {
 	return &MockLLMService{
 		datosTicket: map[string]interface{}{
-			"comercio":         "Tienda Prueba",
-			"rfc_receptor":     "XEXX010101000",
-			"nombre_receptor":  "Juan Perez",
-			"monto":            150.75,
-			"fecha":            "2026-12-10",
-			"productos":        []interface{}{"Producto A", "Producto B"},
-			"requiere_correo":  false,
-			"correo_comercio":  "",
+			"comercio":        "Tienda Prueba",
+			"rfc_receptor":    "XEXX010101000",
+			"nombre_receptor": "Juan Perez",
+			"monto":           150.75,
+			"fecha":           "2026-12-10",
+			"productos":       []interface{}{"Producto A", "Producto B"},
+			"requiere_correo": false,
+			"correo_comercio": "",
 		},
 		datosCarta: map[string]interface{}{
-			"rfc":             "XEXX010101000",
-			"nombre":          "Juan Perez",
-			"regimen_fiscal":  "601",
-			"codigo_postal":   "06500",
-			"fecha_alta":      "2020-01-01",
+			"rfc":            "XEXX010101000",
+			"nombre":         "Juan Perez",
+			"regimen_fiscal": "601",
+			"codigo_postal":  "06500",
+			"fecha_alta":     "2020-01-01",
 		},
 		clasificacion: map[string]interface{}{
-			"tipo":       "ticket",
-			"confianza":  0.95,
+			"tipo":      "ticket",
+			"confianza": 0.95,
 		},
 	}
 }
@@ -871,4 +935,15 @@ func (m *MockLLMService) SetExtraerErr(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.extraerErr = err
+}
+
+func (m *MockComercioRepository) ActualizarPortalComercio(id int64, tenantID int64, portalURL string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.comercios {
+		if c.ID == id && c.TenantID == tenantID {
+			c.PortalURL = portalURL
+		}
+	}
+	return nil
 }

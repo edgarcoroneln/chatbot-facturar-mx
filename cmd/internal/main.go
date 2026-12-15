@@ -11,7 +11,9 @@ import (
 	"asistente-facturacion/api/infrastructure/googledrive"
 	"asistente-facturacion/api/infrastructure/googlesheets"
 	"asistente-facturacion/api/infrastructure/llm"
+	"asistente-facturacion/api/infrastructure/ocr"
 	"asistente-facturacion/api/infrastructure/pdftexto"
+	"asistente-facturacion/api/infrastructure/portales"
 	"asistente-facturacion/api/infrastructure/playwright"
 	"asistente-facturacion/api/infrastructure/smtp"
 	"asistente-facturacion/api/infrastructure/sqlite"
@@ -28,6 +30,7 @@ type ServiceFactory struct {
 	smtpSvc          *smtp.Service
 	pwSvc            *playwright.Service
 	llmSvc           *llm.Service
+	ocrSvc           *ocr.Lector // nil si no hay OCR: se usa el modelo de visión como respaldo
 	bot              *telegram.Bot
 	encryptionKey    []byte // clave maestra de cifrado (HU-23)
 	mu               sync.Mutex
@@ -62,10 +65,10 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encr
 	)
 
 	pwSvc := playwright.NewService(true, getEnv("PLAYWRIGHT_BROWSERS_PATH", ""))
+	// Se cierra al terminar el bot (en main), no aquí: un defer en esta función cerraba Chromium
+	// en cuanto se armaban los servicios y el primer portal fallaba con "target closed".
 	if err := pwSvc.Iniciar(); err != nil {
 		log.Printf("Advertencia: Playwright/Chromium no disponible: %v", err)
-	} else {
-		defer pwSvc.Cerrar()
 	}
 
 	llmSvc := llm.NewService(
@@ -78,6 +81,17 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encr
 	)
 	if err := llmSvc.VerificarConexion(); err != nil {
 		log.Printf("Advertencia: Ollama no disponible: %v", err)
+	}
+
+	// OCR para leer tickets (Tesseract o, en macOS, el framework Vision)
+	ocrSvc, err := ocr.New()
+	if err != nil {
+		log.Printf("Advertencia: %v. Los tickets se leerán con el modelo de visión (poco fiable).", err)
+	} else if err := ocrSvc.Preparar(); err != nil {
+		log.Printf("Advertencia: OCR no disponible: %v", err)
+		ocrSvc = nil
+	} else {
+		log.Printf("OCR de tickets listo (motor: %s)", ocrSvc.Motor())
 	}
 
 	// Clave maestra de cifrado (requerida para AES-256-GCM, HU-23)
@@ -98,6 +112,7 @@ func NewServiceFactory(dbPath, botToken, botMode, driveCarpetaID, sheetsID, encr
 		smtpSvc:          smtpSvc,
 		pwSvc:            pwSvc,
 		llmSvc:           llmSvc,
+		ocrSvc:           ocrSvc,
 		bot:              tgBot,
 		encryptionKey:    key,
 		servicesByTenant: make(map[int64]*tenantServices),
@@ -137,6 +152,16 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 		encryption: encryptionSvc,
 	}
 	ts.onboarding.SetExtractorPDF(pdftexto.New()) // HU-17: lectura de la constancia en PDF
+	ts.facturacion.SetRegistroTextoTicket(getEnvBool("LOG_TEXTO_TICKET", false))
+	ts.facturacion.SetDirectorioEstaciones(portales.NewDirectorioG500()) // portal por permiso CRE
+	// Motor de recetas: el agente usa un modelo local de Ollama (LLM_AGENTE_MODEL, por defecto qwen3:8b)
+	ts.facturacion.SetRecetas(f.repo, f.pwSvc, f.pwSvc,
+		llm.NewAgente(getEnv("OLLAMA_URL", "http://localhost:11434"), getEnv("LLM_AGENTE_MODEL", "qwen3:8b")))
+	if f.ocrSvc != nil {
+		ts.facturacion.SetLectorTicket(f.ocrSvc, pdftexto.New())
+	} else {
+		ts.facturacion.SetLectorTicket(nil, pdftexto.New())
+	}
 	f.servicesByTenant[tenantID] = ts
 	return ts
 }
@@ -180,6 +205,7 @@ func main() {
 		log.Fatalf("Error inicializando fábrica de servicios: %v", err)
 	}
 	defer factory.repo.Cerrar()
+	defer factory.pwSvc.Cerrar()
 
 	// 3. Ejecutar según el modo configurado
 	switch botMode {

@@ -68,9 +68,9 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 		}
 	} else {
 		u = &domain.UsuarioEmisor{
-			TenantID:     s.tenantID,
-			ChatID:       chatID,
-			Plan:         "gratis",
+			TenantID:      s.tenantID,
+			ChatID:        chatID,
+			Plan:          "gratis",
 			CuotaRestante: 3,
 		}
 	}
@@ -88,20 +88,23 @@ func (s *OnboardingService) ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, co
 		return err
 	}
 
-	// Crear automáticamente el primer RFCEmisor como principal (HU-38)
+	// El RFC principal refleja estos datos (HU-38): se crea la primera vez y después se
+	// actualiza, para que corregir datos o cambiar el correo no duplique RFCs.
 	if s.rfcEmisorRepo != nil {
-		fechaAlta := time.Now().Format("2006-01-02")
-		rfcEmisor := &domain.RFCEmisor{
-			TenantID:       s.tenantID,
-			RFC:            strings.TrimSpace(rfc),
-			Nombre:         strings.TrimSpace(nombre),
-			RegimenFiscal:  strings.TrimSpace(regimen),
-			CodigoPostal:   strings.TrimSpace(cp),
-			Correo:         strings.TrimSpace(correo),
-			EsPrincipal:    true, // El primer RFC es el principal por defecto
-			FechaAlta:      fechaAlta,
-			Activo:         true,
+		rfcEmisor, errPrincipal := s.rfcEmisorRepo.ObtenerRFCPrincipal(s.tenantID)
+		if errPrincipal != nil || rfcEmisor == nil {
+			rfcEmisor = &domain.RFCEmisor{
+				TenantID:    s.tenantID,
+				EsPrincipal: true, // El primer RFC es el principal por defecto
+				FechaAlta:   time.Now().Format("2006-01-02"),
+				Activo:      true,
+			}
 		}
+		rfcEmisor.RFC = strings.TrimSpace(rfc)
+		rfcEmisor.Nombre = strings.TrimSpace(nombre)
+		rfcEmisor.RegimenFiscal = strings.TrimSpace(regimen)
+		rfcEmisor.CodigoPostal = strings.TrimSpace(cp)
+		rfcEmisor.Correo = strings.TrimSpace(correo)
 		if err := s.rfcEmisorRepo.GuardarRFCEmisor(rfcEmisor); err != nil {
 			return err
 		}
@@ -125,15 +128,15 @@ func (s *OnboardingService) GuardarRFCEmisor(rfc, nombre, regimen, cp, correo st
 
 	fechaAlta := time.Now().Format("2006-01-02")
 	rfcEnt := &domain.RFCEmisor{
-		TenantID:       s.tenantID,
-		RFC:            strings.TrimSpace(rfc),
-		Nombre:         strings.TrimSpace(nombre),
-		RegimenFiscal:  strings.TrimSpace(regimen),
-		CodigoPostal:   strings.TrimSpace(cp),
-		Correo:         strings.TrimSpace(correo),
-		EsPrincipal:    esPrincipal,
-		FechaAlta:      fechaAlta,
-		Activo:         true,
+		TenantID:      s.tenantID,
+		RFC:           strings.TrimSpace(rfc),
+		Nombre:        strings.TrimSpace(nombre),
+		RegimenFiscal: strings.TrimSpace(regimen),
+		CodigoPostal:  strings.TrimSpace(cp),
+		Correo:        strings.TrimSpace(correo),
+		EsPrincipal:   esPrincipal,
+		FechaAlta:     fechaAlta,
+		Activo:        true,
 	}
 	if err := s.rfcEmisorRepo.GuardarRFCEmisor(rfcEnt); err != nil {
 		return err
@@ -191,6 +194,15 @@ func (s *OnboardingService) EliminarRFCEmisor(rfcID int64) error {
 }
 
 // AceptarPrivacidad registra el consentimiento de privacidad del usuario (HU-22)
+// ActualizarCorreo cambia solo el correo donde los comercios mandan las facturas.
+func (s *OnboardingService) ActualizarCorreo(correo string) error {
+	u, err := s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
+	if err != nil || u == nil || !u.Configurado {
+		return fmt.Errorf("primero configura tus datos fiscales")
+	}
+	return s.ConfigurarUsuarioEmisor(u.RFC, u.Nombre, u.RegimenFiscal, u.CodigoPostal, correo, u.ChatID)
+}
+
 func (s *OnboardingService) AceptarPrivacidad(chatID int64) error {
 	u, err := s.usuarioRepo.ObtenerUsuarioPorChatID(chatID)
 	if err != nil {
@@ -207,7 +219,7 @@ func (s *OnboardingService) ConfigurarDrive(tenantID int64, carpetaID string) er
 	if err != nil {
 		return err
 	}
-	u.DriveCarpetaID = carpetaID
+	u.DriveCarpetaID = ExtraerIDGoogle(carpetaID)
 	return s.usuarioRepo.GuardarUsuarioEmisor(u)
 }
 
@@ -217,7 +229,7 @@ func (s *OnboardingService) ConfigurarSheets(tenantID int64, sheetsID string) er
 	if err != nil {
 		return err
 	}
-	u.SheetsID = sheetsID
+	u.SheetsID = ExtraerIDGoogle(sheetsID)
 	return s.usuarioRepo.GuardarUsuarioEmisor(u)
 }
 
@@ -339,4 +351,16 @@ func validarCP(cp string) bool {
 		}
 	}
 	return true
+}
+
+var reIDGoogle = regexp.MustCompile(`(?:/folders/|/spreadsheets/d/|/d/|[?&]id=)([A-Za-z0-9_-]{10,})`)
+
+// ExtraerIDGoogle obtiene el ID de una carpeta de Drive o una hoja de Sheets a partir de la URL
+// que comparte el usuario (o regresa el texto tal cual si ya es un ID).
+func ExtraerIDGoogle(valor string) string {
+	valor = strings.TrimSpace(valor)
+	if m := reIDGoogle.FindStringSubmatch(valor); m != nil {
+		return m[1]
+	}
+	return valor
 }

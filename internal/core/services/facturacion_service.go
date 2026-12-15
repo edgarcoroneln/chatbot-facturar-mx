@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log"
@@ -18,6 +19,10 @@ type captchaPendienteData struct {
 	factura  *domain.Factura
 }
 
+// ErrUsuarioNotificado indica que el servicio ya le explicó el problema al usuario por Telegram;
+// el bot no debe mandar además el error técnico.
+var ErrUsuarioNotificado = errors.New("usuario notificado")
+
 // FacturacionService implementa el caso de uso de facturación CFDI (multiusuario)
 type FacturacionService struct {
 	facturaRepo       ports.FacturaRepository
@@ -34,8 +39,20 @@ type FacturacionService struct {
 	tenantID          int64
 	usuarioEmisor     *domain.UsuarioEmisor
 	comercioDetectado *domain.Comercio // comercio detectado como nuevo, pendiente de configurar
-	captchaMu         sync.Mutex                                                   // protege captchaPendiente
-	captchaPendiente  map[int64]*captchaPendienteData                              // HU-26: CAPTCHA pendiente por chat_id
+	// instruccionesDetectadas: pasos para facturar impresos en el ticket del comercio nuevo
+	instruccionesDetectadas string
+	ocr                     ports.OCRService           // lee el texto de la foto del ticket
+	pdfTexto                ports.ExtractorTextoPDF    // lee el texto de un ticket en PDF
+	registrarTextoTicket    bool                       // escribe en el log el texto leído (diagnóstico local)
+	directorio              ports.DirectorioEstaciones // portal de cada gasolinera por permiso CRE
+	// motor de recetas: facturar en portales con pasos aprendidos (ver facturacion_recetas.go)
+	recetaRepo       ports.RecetaRepository
+	ejecutor         ports.EjecutorRecetas
+	grabador         ports.GrabadorRecetas
+	agente           ports.AgenteNavegador
+	rec              *estadoRecetas
+	captchaMu        sync.Mutex                      // protege captchaPendiente
+	captchaPendiente map[int64]*captchaPendienteData // HU-26: CAPTCHA pendiente por chat_id
 }
 
 // NewFacturacionService crea una instancia del servicio de facturación para un tenant
@@ -54,29 +71,90 @@ func NewFacturacionService(
 	encryptionSvc *EncryptionService,
 ) *FacturacionService {
 	return &FacturacionService{
-		facturaRepo:       facturaRepo,
-		comercioRepo:      comercioRepo,
-		usuarioRepo:       usuarioRepo,
-		rfcEmisorRepo:     rfcEmisorRepo, // HU-38
-		telegram:          tg,
-		drive:             drive,
-		sheets:            sheets,
-		correo:            correo,
-		playwright:        playwright,
-		llm:               llm,
-		encryptionSvc:     encryptionSvc,
-		tenantID:          tenantID,
-		captchaPendiente:  make(map[int64]*captchaPendienteData),
+		facturaRepo:      facturaRepo,
+		comercioRepo:     comercioRepo,
+		usuarioRepo:      usuarioRepo,
+		rfcEmisorRepo:    rfcEmisorRepo, // HU-38
+		telegram:         tg,
+		drive:            drive,
+		sheets:           sheets,
+		correo:           correo,
+		playwright:       playwright,
+		llm:              llm,
+		encryptionSvc:    encryptionSvc,
+		tenantID:         tenantID,
+		captchaPendiente: make(map[int64]*captchaPendienteData),
 	}
 }
 
-// ProcesarTicket ejecuta el flujo completo desde la recepción de un ticket (HU-01 a HU-06)
+// SetLectorTicket conecta el OCR (fotos) y el extractor de texto (PDF). Sin ellos se usa el
+// modelo de visión, que es mucho menos fiable.
+func (s *FacturacionService) SetLectorTicket(ocr ports.OCRService, pdf ports.ExtractorTextoPDF) {
+	s.ocr = ocr
+	s.pdfTexto = pdf
+}
+
+// SetDirectorioEstaciones conecta el directorio de gasolineras (portal por permiso CRE).
+func (s *FacturacionService) SetDirectorioEstaciones(d ports.DirectorioEstaciones) { s.directorio = d }
+
+// SetRegistroTextoTicket activa que el texto leído de cada ticket quede en el log (para
+// diagnosticar lecturas; no activarlo en producción).
+func (s *FacturacionService) SetRegistroTextoTicket(activo bool) { s.registrarTextoTicket = activo }
+
+// leerDatosTicket saca los datos del ticket: texto del PDF u OCR de la foto + reglas. El modelo de
+// visión queda solo como respaldo si no hay OCR o este no regresa texto.
+func (s *FacturacionService) leerDatosTicket(contenido []byte) (DatosTicket, error) {
+	var texto string
+	if bytes.HasPrefix(contenido, []byte("%PDF")) {
+		if s.pdfTexto == nil {
+			return DatosTicket{}, errors.New("no hay lector de PDF configurado")
+		}
+		t, err := s.pdfTexto.ExtraerTexto(contenido)
+		if err != nil {
+			return DatosTicket{}, fmt.Errorf("no pude leer el texto del PDF: %w", err)
+		}
+		texto = t
+	} else if s.ocr != nil {
+		t, err := s.ocr.ExtraerTexto(contenido)
+		if err != nil {
+			log.Printf("OCR falló, uso el modelo de visión como respaldo: %v", err)
+		}
+		texto = t
+	}
+	if strings.TrimSpace(texto) != "" {
+		log.Printf("Texto del ticket (%d renglones)", strings.Count(texto, "\n")+1)
+		if s.registrarTextoTicket {
+			log.Printf("Texto leído del ticket:\n%s\n--- fin del texto ---", texto)
+		}
+		return ParsearTextoTicket(texto), nil
+	}
+	if bytes.HasPrefix(contenido, []byte("%PDF")) {
+		return DatosTicket{}, errors.New("el PDF no tiene texto (¿es un escaneo?)")
+	}
+	datosLLM, err := s.llm.ExtraerDatosTicket(contenido)
+	if err != nil {
+		return DatosTicket{}, err
+	}
+	return NormalizarDatosTicket(datosLLM), nil
+}
+
+// ProcesarTicket lee el ticket y, sin pedir confirmación, pide la factura. El bot usa
+// LeerTicket + ConfirmarTicket para que el usuario revise los datos antes de ir al portal.
 func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
+	ticket, err := s.LeerTicket(chatID, imagen)
+	if err != nil {
+		return err
+	}
+	return s.ConfirmarTicket(chatID, *ticket)
+}
+
+// verificarCuenta revisa que el usuario pueda facturar (configuración, RFC, privacidad, cuota).
+func (s *FacturacionService) verificarCuenta(chatID int64) (*domain.UsuarioEmisor, error) {
 	// 1. Verificar que el usuario emisor esté configurado para este tenant
 	usuario, err := s.usuarioRepo.ObtenerUsuarioEmisor(s.tenantID)
 	if err != nil || !usuario.Configurado {
-		s.telegram.EnviarMensaje(chatID, "⚠️ Primero completa la configuración inicial: datos fiscales, Google Drive y Google Sheets.")
-		return errors.New("usuario emisor no configurado")
+		s.telegram.EnviarMensaje(chatID, "⚠️ Primero termina de configurar tu cuenta con /start (datos fiscales y aviso de privacidad).")
+		return nil, fmt.Errorf("%w: usuario emisor no configurado", ErrUsuarioNotificado)
 	}
 	s.usuarioEmisor = usuario
 
@@ -84,84 +162,127 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 	if s.rfcEmisorRepo != nil && usuario.RFCPrincipalID == 0 {
 		rfcs, err := s.rfcEmisorRepo.ListarRFCsPorTenant(s.tenantID)
 		if err != nil {
-			return fmt.Errorf("error obteniendo RFCs: %v", err)
+			return nil, fmt.Errorf("error obteniendo RFCs: %v", err)
 		}
 		if len(rfcs) == 0 {
 			s.telegram.EnviarMensaje(chatID, "⚠️ No tienes RFCs registrados. Usa /agregar_rfc para registrar tu RFC fiscal antes de facturar.")
-			return errors.New("sin RFCs registrados")
+			return nil, fmt.Errorf("%w: sin RFCs registrados", ErrUsuarioNotificado)
 		}
 		if len(rfcs) == 1 {
 			// Asignar automáticamente el único RFC como principal
 			if err := s.rfcEmisorRepo.EstablecerRFCPrincipal(s.tenantID, rfcs[0].ID); err != nil {
-				return fmt.Errorf("error estableciendo RFC principal: %v", err)
+				return nil, fmt.Errorf("error estableciendo RFC principal: %v", err)
 			}
 			usuario.RFCPrincipalID = rfcs[0].ID
 			s.usuarioEmisor = usuario
 			s.telegram.EnviarMensaje(chatID, fmt.Sprintf("✅ RFC principal configurado automáticamente: %s (%s)", rfcs[0].RFC, rfcs[0].Nombre))
 		} else {
 			// Múltiple RFCs sin principal: pedir selección
-			return ErrRFCSeleccionRequerida
+			return nil, ErrRFCSeleccionRequerida
 		}
 	}
 
 	// Verificar consentimiento de privacidad (HU-22)
 	if !usuario.ConsentimientoPrivacidad {
-		s.telegram.EnviarMensaje(chatID, "⚠️ Antes de facturar debes aceptar el aviso de privacidad. Usa el comando /privacidad.")
-		return errors.New("consentimiento de privacidad no aceptado")
+		s.telegram.EnviarMensaje(chatID, "⚠️ Antes de facturar debes aceptar el aviso de privacidad: envía /start para terminar tu configuración.")
+		return nil, fmt.Errorf("%w: consentimiento de privacidad no aceptado", ErrUsuarioNotificado)
 	}
 
 	// Verificar cuota del plan (HU-24)
 	if usuario.Plan == "gratis" && usuario.CuotaRestante <= 0 {
 		s.telegram.EnviarMensaje(chatID, "⚠️ Has agotado tu cuota gratuita (3 facturas/mes). Contrata un plan para continuar.")
-		return errors.New("cuota gratuita agotada")
+		return nil, fmt.Errorf("%w: cuota gratuita agotada", ErrUsuarioNotificado)
 	}
 
-	// 2. Extraer datos del ticket con LLM
-	datos, err := s.llm.ExtraerDatosTicket(imagen)
+	return usuario, nil
+}
+
+// LeerTicket lee los datos impresos en el ticket (foto o PDF) para que el usuario los revise.
+// Solo falla si la cuenta no puede facturar o si no se pudo leer nada útil.
+func (s *FacturacionService) LeerTicket(chatID int64, contenido []byte) (*DatosTicket, error) {
+	if _, err := s.verificarCuenta(chatID); err != nil {
+		return nil, err
+	}
+	ticket, err := s.leerDatosTicket(contenido)
 	if err != nil {
-		s.telegram.EnviarMensaje(chatID, "❌ No pude leer el ticket. Envía una foto más clara.")
+		if errors.Is(err, ports.ErrLectorNoDisponible) {
+			s.telegram.EnviarMensaje(chatID, "⚠️ El lector de tickets falló al procesar la imagen; no es problema de tu foto. Mándala de nuevo en un momento.")
+		} else {
+			s.telegram.EnviarMensaje(chatID, "❌ No pude leer el ticket. Envía una foto más clara.")
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUsuarioNotificado, err)
+	}
+	// Gasolineras: el portal real de la estación sale del directorio por su permiso CRE (la
+	// dirección impresa en el ticket suele ser publicidad, p. ej. la app de lealtad).
+	if ticket.PermisoCRE != "" && s.directorio != nil {
+		if portal, err := s.directorio.PortalPorPermisoCRE(ticket.PermisoCRE); err != nil {
+			log.Printf("No encontré el portal de la estación %s: %v", ticket.PermisoCRE, err)
+		} else if portal != "" {
+			ticket.PortalFacturacion = portal
+		}
+	}
+	log.Printf("Ticket leído: comercio=%q total=%.2f fecha=%s folio=%q codigo=%q portal=%q", ticket.Comercio, ticket.Total,
+		ticket.Fecha.Format("2006-01-02"), ticket.Folio, ticket.CodigoFacturacion, ticket.PortalFacturacion)
+	if len(ticket.Faltantes()) == 3 {
+		s.telegram.EnviarMensaje(chatID, "⚠️ No pude leer el comercio, el total ni la fecha. Mándame una foto más clara: el ticket completo, derecho y con buena luz.")
+		return nil, fmt.Errorf("%w: ticket ilegible", ErrUsuarioNotificado)
+	}
+	return &ticket, nil
+}
+
+// ConfirmarTicket pide la factura con los datos del ticket que el usuario revisó.
+func (s *FacturacionService) ConfirmarTicket(chatID int64, ticket DatosTicket) error {
+	s.comercioDetectado = nil
+	s.instruccionesDetectadas = ""
+	usuario, err := s.verificarCuenta(chatID)
+	if err != nil {
 		return err
 	}
 
-	// 3. Validar datos críticos
-	validos, faltantes := s.validarDatos(datos)
-	if !validos {
-		msg := "⚠️ Faltan datos del ticket: " + strings.Join(faltantes, ", ") + ". Por favor envía uno legible."
-		s.telegram.EnviarMensaje(chatID, msg)
-		return errors.New("datos incompletos")
+	// Validar datos indispensables del ticket
+	if faltantes := ticket.Faltantes(); len(faltantes) > 0 {
+		s.telegram.EnviarMensaje(chatID, "⚠️ Falta del ticket: "+strings.Join(faltantes, ", ")+".")
+		return fmt.Errorf("%w: datos incompletos", ErrUsuarioNotificado)
 	}
 
-	// 4. Prevalidación fiscal del receptor (HU-25)
-	if err := s.prevalidarReceptor(datos); err != nil {
-		s.telegram.EnviarMensaje(chatID, "⚠️ "+err.Error())
-		return err
+	// 4. El receptor de la factura es el usuario: sus datos salen de su cuenta, no del ticket.
+	receptor := s.datosReceptor(usuario)
+	if err := s.prevalidarReceptor(receptor); err != nil {
+		s.telegram.EnviarMensaje(chatID, "⚠️ Hay un problema con tus datos fiscales: "+err.Error()+
+			". Corrígelos en Mis datos fiscales.")
+		return fmt.Errorf("%w: %v", ErrUsuarioNotificado, err)
 	}
 
 	// 5. Detectar duplicados (HU-31)
-	if duplicado, err := s.detectarDuplicado(datos); err != nil {
+	if duplicado, err := s.detectarDuplicado(map[string]interface{}{
+		"comercio": ticket.Comercio, "monto": ticket.Total, "fecha": ticket.Fecha.Format("2006-01-02"),
+	}); err != nil {
 		log.Printf("Error detectando duplicados: %v", err)
 	} else if duplicado {
 		s.telegram.EnviarMensaje(chatID, "⚠️ Este ticket ya fue facturado previamente (duplicado detectado).")
-		return errors.New("ticket duplicado")
+		return fmt.Errorf("%w: ticket duplicado", ErrUsuarioNotificado)
 	}
 
 	// 6. Crear factura en estado PENDIENTE (usar RFC principal por defecto, HU-38)
 	factura := &domain.Factura{
-		TenantID:       s.tenantID,
-		RFCEmisorID:    usuario.RFCPrincipalID, // RFC favorito/principal por defecto
-		Comercio:       datos["comercio"].(string),
-		RFCReceptor:    datos["rfc_receptor"].(string),
-		NombreReceptor: datos["nombre_receptor"].(string),
-		Monto:          datos["monto"].(float64),
-		Fecha:          time.Now(),
-		Estado:         domain.EstadoPendiente,
-		RequiereCorreo: datos["requiere_correo"].(bool),
-		CorreoComercio: datos["correo_comercio"].(string),
-		FormaPago:      stringOrVacio(datos["forma_pago"]),
-		MetodoPago:     stringOrVacio(datos["metodo_pago"]),
-		UsoCFDI:        stringOrVacio(datos["uso_cfdi"]),
-		FechaCreacion:  time.Now(),
-		FechaActualiza: time.Now(),
+		TenantID:          s.tenantID,
+		RFCEmisorID:       usuario.RFCPrincipalID, // RFC favorito/principal por defecto
+		Comercio:          ticket.Comercio,
+		RFCReceptor:       receptor["rfc_receptor"].(string),
+		NombreReceptor:    receptor["nombre_receptor"].(string),
+		Monto:             ticket.Total,
+		Fecha:             ticket.Fecha,
+		Estado:            domain.EstadoPendiente,
+		RequiereCorreo:    ticket.PortalFacturacion == "" && ticket.CorreoComercio != "",
+		CorreoComercio:    ticket.CorreoComercio,
+		FormaPago:         ticket.FormaPago,
+		UsoCFDI:           receptor["uso_cfdi"].(string),
+		FolioTicket:       ticket.Folio,
+		CodigoFacturacion: ticket.CodigoFacturacion,
+		Sucursal:          ticket.Sucursal,
+		RFCComercio:       ticket.RFCComercio,
+		FechaCreacion:     time.Now(),
+		FechaActualiza:    time.Now(),
 	}
 
 	if err := s.facturaRepo.GuardarFactura(factura); err != nil {
@@ -171,6 +292,14 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 
 	// 7. Consultar catálogo de comercios (filtrado por tenant)
 	comercio, err := s.comercioRepo.ObtenerComercioPorNombre(factura.Comercio, s.tenantID)
+	if err == nil && comercio != nil && ticket.PortalFacturacion != "" && comercio.PortalURL != ticket.PortalFacturacion {
+		// El usuario confirmó otro portal para este comercio: se usa y se guarda en el catálogo
+		log.Printf("Portal de %s actualizado: %s -> %s", comercio.Nombre, comercio.PortalURL, ticket.PortalFacturacion)
+		comercio.PortalURL = ticket.PortalFacturacion
+		if errAct := s.comercioRepo.ActualizarPortalComercio(comercio.ID, s.tenantID, comercio.PortalURL); errAct != nil {
+			log.Printf("No pude actualizar el portal en el catálogo: %v", errAct)
+		}
+	}
 	if err != nil {
 		// Comercio nuevo: marcar factura como esperando datos del usuario
 		factura.Estado = domain.EstadoEsperando
@@ -179,13 +308,14 @@ func (s *FacturacionService) ProcesarTicket(chatID int64, imagen []byte) error {
 			return err2
 		}
 
-		// Guardar comercio detectado para que el usuario configure el portal
+		// Guardar comercio detectado para que el usuario confirme o indique el portal. Si el
+		// ticket trae impresa la dirección del portal, se propone esa.
 		s.comercioDetectado = &domain.Comercio{
-			Nombre: factura.Comercio,
+			Nombre:    factura.Comercio,
+			PortalURL: ticket.PortalFacturacion,
 		}
-
-		s.telegram.EnviarMensaje(chatID, "🏪 Comercio nuevo detectado. Por favor, proporciona la URL del portal de facturación de este comercio.")
-		return nil // queda esperando respuesta del usuario (HU-06)
+		s.instruccionesDetectadas = ticket.Instrucciones
+		return nil // queda esperando respuesta del usuario (HU-06); el bot muestra el mensaje
 	}
 
 	// 8. Navegar portal del comercio
@@ -203,9 +333,15 @@ func (s *FacturacionService) prevalidarReceptor(datos map[string]interface{}) er
 		return fmt.Errorf("RFC del receptor inválido: %s (debe tener 12 o 13 caracteres)", rfcReceptor)
 	}
 
-	// Matriz régimen ↔ uso de CFDI (simplificada)
-	if regimenReceptor == "asalariado" && usoCFDI == "G03" {
-		return fmt.Errorf("el uso CFDI G03 (gastos personales) no es válido para régimen asalariado")
+	// CFDI 4.0 exige el CP del domicilio fiscal del receptor (si se conoce, debe ser de 5 dígitos)
+	if cp, ok := datos["cp_receptor"].(string); ok && cp != "" && !validarCP(cp) {
+		return fmt.Errorf("código postal del receptor inválido: %s", cp)
+	}
+
+	// Matriz régimen ↔ uso de CFDI: G03 (gastos en general) solo para regímenes con actividad
+	if usoCFDI == "G03" && (regimenReceptor == "asalariado" ||
+		(len(regimenReceptor) == 3 && !regimenesConG03[regimenReceptor])) {
+		return fmt.Errorf("el uso CFDI G03 (gastos en general) no es válido para el régimen %s", regimenReceptor)
 	}
 
 	return nil
@@ -213,9 +349,9 @@ func (s *FacturacionService) prevalidarReceptor(datos map[string]interface{}) er
 
 // detectarDuplicado verifica si ya existe una factura con los mismos datos (HU-31)
 func (s *FacturacionService) detectarDuplicado(datos map[string]interface{}) (bool, error) {
-	comercio := datos["comercio"].(string)
-	monto := datos["monto"].(float64)
-	fecha := datos["fecha"].(string)
+	comercio := texto(datos["comercio"])
+	monto := importe(datos["monto"])
+	fecha := texto(datos["fecha"])
 
 	facturas, err := s.facturaRepo.ListarFacturasPorEstado(domain.EstadoCompletada, s.tenantID)
 	if err != nil {
@@ -243,38 +379,24 @@ func (s *FacturacionService) RegistrarComercioNuevo(nombre, portalURL, dominioOf
 	}
 
 	comercio := &domain.Comercio{
-		TenantID:           s.tenantID,
-		Nombre:             nombre,
-		PortalURL:          portalURL,
-		DominioOficial:     dominioOficial,
+		TenantID:             s.tenantID,
+		Nombre:               nombre,
+		PortalURL:            portalURL,
+		DominioOficial:       dominioOficial,
 		PlazoFacturacionDias: plazoDias,
-		RequiereCredencial: requiereCredencial,
-		Usuario:            usuario,
-		Contrasena:         contrasenaCifrada,
-		CamposFormulario:   camposFormulario,
-		AprendidoEn:        time.Now().Format("2006-01-02"),
+		RequiereCredencial:   requiereCredencial,
+		Usuario:              usuario,
+		Contrasena:           contrasenaCifrada,
+		CamposFormulario:     camposFormulario,
+		AprendidoEn:          time.Now().Format("2006-01-02"),
 	}
 	return s.comercioRepo.GuardarComercio(comercio)
 }
 
-// validarDatos verifica que los datos extraídos del ticket sean mínimamente válidos
+// validarDatos verifica que el ticket traiga los datos indispensables (comercio, total y fecha).
+// Los datos del receptor no se validan aquí: no vienen en el ticket, son los del usuario.
 func (s *FacturacionService) validarDatos(datos map[string]interface{}) (bool, []string) {
-	var faltantes []string
-	if _, ok := datos["rfc_receptor"]; !ok || datos["rfc_receptor"] == "" {
-		faltantes = append(faltantes, "RFC del receptor")
-	}
-	if _, ok := datos["nombre_receptor"]; !ok || datos["nombre_receptor"] == "" {
-		faltantes = append(faltantes, "Nombre del receptor")
-	}
-	if _, ok := datos["monto"]; !ok {
-		faltantes = append(faltantes, "Monto")
-	}
-	if _, ok := datos["fecha"]; !ok {
-		faltantes = append(faltantes, "Fecha")
-	}
-	if _, ok := datos["comercio"]; !ok || datos["comercio"] == "" {
-		faltantes = append(faltantes, "Nombre del comercio")
-	}
+	faltantes := NormalizarDatosTicket(datos).Faltantes()
 	return len(faltantes) == 0, faltantes
 }
 
@@ -288,16 +410,12 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 		}
 	}
 
-	campos := map[string]string{
-		"rfc_receptor":    factura.RFCReceptor,
-		"nombre_receptor": factura.NombreReceptor,
-		"monto":           "",
-		"rfc_emisor":      s.usuarioEmisor.RFC,
-		"nombre_emisor":   s.usuarioEmisor.Nombre,
-		"forma_pago":      factura.FormaPago,
-		"metodo_pago":     factura.MetodoPago,
-		"uso_cfdi":        factura.UsoCFDI,
+	// Con el motor de recetas: seguir la receta aprendida del portal o aprenderla con el usuario.
+	if s.recetasActivas() {
+		return s.navegarConReceta(chatID, factura, comercio)
 	}
+
+	campos := s.camposPortal(factura)
 
 	// Agregar credenciales descifradas si el comercio las requiere (HU-23)
 	if comercio.RequiereCredencial && comercio.Contrasena != "" && s.encryptionSvc != nil {
@@ -351,7 +469,7 @@ func (s *FacturacionService) procesarNavegacion(chatID int64, factura *domain.Fa
 	}
 
 	// Falló tras 2 reintentos: notificar al usuario (HU-13)
-	s.telegram.EnviarMensaje(chatID, "❌ No se pudo facturar tras 2 intentos. Revisa manualmente el portal del comercio.")
+	s.telegram.EnviarMensaje(chatID, mensajeFacturaManual(factura, comercio))
 	s.facturaRepo.ActualizarEstadoFactura(factura.ID, domain.EstadoFallida, s.tenantID)
 	return errors.New("fallo tras 2 reintentos")
 }
@@ -390,17 +508,8 @@ func (s *FacturacionService) ContinuarFacturacionConCaptcha(chatID int64, textoC
 	s.captchaMu.Unlock()
 
 	// Agregar el texto del CAPTCHA a los campos de navegación
-	campos := map[string]string{
-		"rfc_receptor":    factura.RFCReceptor,
-		"nombre_receptor": factura.NombreReceptor,
-		"monto":           "",
-		"rfc_emisor":      s.usuarioEmisor.RFC,
-		"nombre_emisor":   s.usuarioEmisor.Nombre,
-		"forma_pago":      factura.FormaPago,
-		"metodo_pago":     factura.MetodoPago,
-		"uso_cfdi":        factura.UsoCFDI,
-		"texto_captcha":   textoCaptcha,
-	}
+	campos := s.camposPortal(factura)
+	campos["texto_captcha"] = textoCaptcha
 
 	// Agregar credenciales descifradas si el comercio las requiere (HU-23)
 	if comercio.RequiereCredencial && comercio.Contrasena != "" && s.encryptionSvc != nil {
@@ -488,19 +597,19 @@ func (s *FacturacionService) finalizarFactura(chatID int64, factura *domain.Fact
 
 	// Registrar en Google Sheets con columnas enriquecidas (HU-35)
 	fila := []interface{}{
-		factura.UUID,                                  // UUID (HU-35)
-		factura.Fecha.Format("2006-01-02"),            // fecha
-		factura.Comercio,                              // comercio
-		factura.RFCReceptor,                           // RFC receptor
-		factura.Monto,                                 // monto
-		"COMPLETADA",                                  // estatus
-		estatusSAT,                                    // estatus SAT (HU-29)
-		factura.FormaPago,                             // forma de pago (HU-30)
-		factura.MetodoPago,                            // método de pago (HU-30)
-		factura.UsoCFDI,                               // uso CFDI (HU-30)
-		linkXML,                                       // link Drive XML
-		linkPDF,                                       // link Drive PDF
-		linkFoto,                                      // link foto ticket (HU-36)
+		factura.UUID,                       // UUID (HU-35)
+		factura.Fecha.Format("2006-01-02"), // fecha
+		factura.Comercio,                   // comercio
+		factura.RFCReceptor,                // RFC receptor
+		factura.Monto,                      // monto
+		"COMPLETADA",                       // estatus
+		estatusSAT,                         // estatus SAT (HU-29)
+		factura.FormaPago,                  // forma de pago (HU-30)
+		factura.MetodoPago,                 // método de pago (HU-30)
+		factura.UsoCFDI,                    // uso CFDI (HU-30)
+		linkXML,                            // link Drive XML
+		linkPDF,                            // link Drive PDF
+		linkFoto,                           // link foto ticket (HU-36)
 	}
 	if err := s.sheets.RegistrarFila(fila); err != nil {
 		log.Printf("Error registrando en Sheets: %v", err)
@@ -577,6 +686,34 @@ func (s *FacturacionService) ObtenerComercioDetectado() *domain.Comercio {
 	return s.comercioDetectado
 }
 
+// ObtenerInstruccionesDetectadas regresa los pasos para facturar impresos en el ticket del
+// comercio nuevo ("" si no venían).
+func (s *FacturacionService) ObtenerInstruccionesDetectadas() string {
+	return s.instruccionesDetectadas
+}
+
+// datosReceptor arma los datos del receptor de la factura, que es el usuario: su RFC principal
+// (HU-38) o, si no hay, los datos de su cuenta. El uso de CFDI se decide por su régimen.
+func (s *FacturacionService) datosReceptor(usuario *domain.UsuarioEmisor) map[string]interface{} {
+	rfc, nombre, regimen, cp, correo := usuario.RFC, usuario.Nombre, usuario.RegimenFiscal, usuario.CodigoPostal, usuario.Correo
+	if s.rfcEmisorRepo != nil && usuario.RFCPrincipalID != 0 {
+		if r, err := s.rfcEmisorRepo.ObtenerRFCEmisorPorID(usuario.RFCPrincipalID, s.tenantID); err == nil && r != nil && r.RFC != "" {
+			rfc, nombre, regimen, cp = r.RFC, r.Nombre, r.RegimenFiscal, r.CodigoPostal
+			if r.Correo != "" {
+				correo = r.Correo
+			}
+		}
+	}
+	return map[string]interface{}{
+		"rfc_receptor":     strings.ToUpper(strings.TrimSpace(rfc)),
+		"nombre_receptor":  strings.TrimSpace(nombre),
+		"regimen_receptor": strings.TrimSpace(regimen),
+		"cp_receptor":      strings.TrimSpace(cp),
+		"correo_receptor":  strings.TrimSpace(correo),
+		"uso_cfdi":         UsoCFDIParaRegimen(regimen),
+	}
+}
+
 // ContinuarFacturacionComercioNuevo registra el comercio en el catálogo y continúa la facturación
 // implementa HU-05 (catálogo de comercios) y HU-06 (credenciales de comercio nuevo)
 func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nombreComercio string, portalURL string, dominioOficial string, plazoDias int, requiereCredencial bool, usuario string, contrasena string, camposFormulario string) error {
@@ -592,16 +729,16 @@ func (s *FacturacionService) ContinuarFacturacionComercioNuevo(chatID int64, nom
 
 	// 1. Registrar el comercio en el catálogo (HU-05, multiusuario)
 	comercio := &domain.Comercio{
-		TenantID:           s.tenantID,
-		Nombre:             nombreComercio,
-		PortalURL:          portalURL,
-		DominioOficial:     dominioOficial,
+		TenantID:             s.tenantID,
+		Nombre:               nombreComercio,
+		PortalURL:            portalURL,
+		DominioOficial:       dominioOficial,
 		PlazoFacturacionDias: plazoDias,
-		RequiereCredencial: requiereCredencial,
-		Usuario:            usuario,
-		Contrasena:         contrasenaCifrada,
-		CamposFormulario:   camposFormulario,
-		AprendidoEn:        time.Now().Format("2006-01-02"),
+		RequiereCredencial:   requiereCredencial,
+		Usuario:              usuario,
+		Contrasena:           contrasenaCifrada,
+		CamposFormulario:     camposFormulario,
+		AprendidoEn:          time.Now().Format("2006-01-02"),
 	}
 
 	if err := s.comercioRepo.GuardarComercio(comercio); err != nil {
@@ -781,16 +918,16 @@ func (s *FacturacionService) GuardarMetricaExito(comercio string, portalURL stri
 	}
 
 	metrica := &domain.MetricaExito{
-		TenantID:             s.tenantID,
-		Comercio:             comercio,
-		PortalURL:            portalURL,
-		Fecha:                fecha,
-		TotalIntentos:        totalIntentos,
-		Exitosos:             exitosos,
-		Fallidos:             fallidos,
-		TasaExito:            tasaExito,
+		TenantID:               s.tenantID,
+		Comercio:               comercio,
+		PortalURL:              portalURL,
+		Fecha:                  fecha,
+		TotalIntentos:          totalIntentos,
+		Exitosos:               exitosos,
+		Fallidos:               fallidos,
+		TasaExito:              tasaExito,
 		TiempoPromedioSegundos: tiempoPromedioSegundos,
-		UltimaActualizacion:  time.Now(),
+		UltimaActualizacion:    time.Now(),
 	}
 
 	return s.facturaRepo.GuardarMetricaExito(metrica)
@@ -825,15 +962,15 @@ func (s *FacturacionService) EjecutarCanarioDiario(comercio string, portalURL st
 	tiempoEjecucion := time.Since(inicio).Seconds()
 
 	canario := &domain.CanarioDiario{
-		TenantID:               s.tenantID,
-		Comercio:               comercio,
-		PortalURL:              portalURL,
-		Fecha:                  fecha,
-		Exitoso:                err == nil,
-		ErrorMensaje:           "",
+		TenantID:                s.tenantID,
+		Comercio:                comercio,
+		PortalURL:               portalURL,
+		Fecha:                   fecha,
+		Exitoso:                 err == nil,
+		ErrorMensaje:            "",
 		TiempoEjecucionSegundos: tiempoEjecucion,
-		DetectoCAPTCHA:         false,
-		CreadoEn:               creadoEn,
+		DetectoCAPTCHA:          false,
+		CreadoEn:                creadoEn,
 	}
 
 	if err != nil {
@@ -898,4 +1035,62 @@ func (s *FacturacionService) ContarCanariosFallidosUltimaSemana() (int, error) {
 // ObtenerMetricaExitoComercio obtiene la métrica de éxito más reciente para un comercio (HU-34)
 func (s *FacturacionService) ObtenerMetricaExitoComercio(comercio string, fecha time.Time) (*domain.MetricaExito, error) {
 	return s.facturaRepo.ObtenerMetricaExito(comercio, s.tenantID, fecha)
+}
+
+// camposPortal arma los datos que se capturan en el portal del comercio: los del receptor (el
+// usuario, desde su cuenta) y los que el portal pide para localizar la compra (del ticket).
+func (s *FacturacionService) camposPortal(factura *domain.Factura) map[string]string {
+	campos := map[string]string{
+		"rfc_receptor":       factura.RFCReceptor,
+		"nombre_receptor":    factura.NombreReceptor,
+		"uso_cfdi":           factura.UsoCFDI,
+		"forma_pago":         factura.FormaPago,
+		"metodo_pago":        factura.MetodoPago,
+		"monto":              fmt.Sprintf("%.2f", factura.Monto),
+		"total":              fmt.Sprintf("%.2f", factura.Monto),
+		"folio":              factura.FolioTicket,
+		"codigo_facturacion": factura.CodigoFacturacion,
+		"sucursal":           factura.Sucursal,
+		"rfc_comercio":       factura.RFCComercio,
+	}
+	if !factura.Fecha.IsZero() {
+		campos["fecha"] = factura.Fecha.Format("02/01/2006")
+	}
+	if s.usuarioEmisor != nil {
+		r := s.datosReceptor(s.usuarioEmisor)
+		campos["regimen_receptor"], _ = r["regimen_receptor"].(string)
+		campos["cp_receptor"], _ = r["cp_receptor"].(string)
+		campos["correo_receptor"], _ = r["correo_receptor"].(string)
+	}
+	return campos
+}
+
+// mensajeFacturaManual explica que no se pudo facturar en automático y da los datos para hacerlo
+// a mano en el portal del comercio.
+func mensajeFacturaManual(f *domain.Factura, c *domain.Comercio) string {
+	return "❌ No pude completar la factura en automático en el portal de " + f.Comercio + ".\n\n" + mensajeDatosFactura(f, c)
+}
+
+// mensajeDatosFactura lista los datos que pide el portal para facturar el ticket.
+func mensajeDatosFactura(f *domain.Factura, c *domain.Comercio) string {
+	var sb strings.Builder
+	sb.WriteString("Datos para facturar:\n")
+	if c != nil && c.PortalURL != "" {
+		sb.WriteString("• Portal: " + c.PortalURL + "\n")
+	}
+	if f.CodigoFacturacion != "" {
+		sb.WriteString("• Código / WebID: " + f.CodigoFacturacion + "\n")
+	}
+	if f.FolioTicket != "" {
+		sb.WriteString("• Folio: " + f.FolioTicket + "\n")
+	}
+	sb.WriteString(fmt.Sprintf("• Total: $%.2f\n", f.Monto))
+	if !f.Fecha.IsZero() {
+		sb.WriteString("• Fecha: " + f.Fecha.Format("02/01/2006") + "\n")
+	}
+	sb.WriteString("• Tu RFC: " + f.RFCReceptor + "\n")
+	if f.UsoCFDI != "" {
+		sb.WriteString("• Uso de CFDI: " + f.UsoCFDI + "\n")
+	}
+	return sb.String()
 }

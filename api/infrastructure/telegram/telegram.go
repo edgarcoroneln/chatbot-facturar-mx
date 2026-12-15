@@ -14,6 +14,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
 	"asistente-facturacion/internal/core/domain"
+	"asistente-facturacion/internal/core/ports"
 	"asistente-facturacion/internal/core/services"
 )
 
@@ -21,36 +22,39 @@ import (
 type EstadoUsuario string
 
 const (
-	EstadoInicial          EstadoUsuario = "inicial"
-	EstadoEsperaRFC        EstadoUsuario = "espera_rfc"
-	EstadoEsperaNombre     EstadoUsuario = "espera_nombre"
-	EstadoEsperaRegimen    EstadoUsuario = "espera_regimen"
-	EstadoEsperaCP         EstadoUsuario = "espera_cp"
-	EstadoEsperaCorreo     EstadoUsuario = "espera_correo"
-	EstadoEsperaDrive         EstadoUsuario = "espera_drive"
-	EstadoEsperaSheets        EstadoUsuario = "espera_sheets"
-	EstadoEsperaPortalComercio EstadoUsuario = "espera_portal_comercio"
+	EstadoInicial                    EstadoUsuario = "inicial"
+	EstadoEsperaRFC                  EstadoUsuario = "espera_rfc"
+	EstadoEsperaNombre               EstadoUsuario = "espera_nombre"
+	EstadoEsperaRegimen              EstadoUsuario = "espera_regimen"
+	EstadoEsperaCP                   EstadoUsuario = "espera_cp"
+	EstadoEsperaCorreo               EstadoUsuario = "espera_correo"
+	EstadoEsperaDrive                EstadoUsuario = "espera_drive"
+	EstadoEsperaSheets               EstadoUsuario = "espera_sheets"
+	EstadoEsperaPortalComercio       EstadoUsuario = "espera_portal_comercio"
 	EstadoEsperaCredencialesComercio EstadoUsuario = "espera_credenciales_comercio"
-	EstadoEsperaCaptcha          EstadoUsuario = "espera_captcha"
-	EstadoEsperaAgregarRFC       EstadoUsuario = "espera_agregar_rfc"
-	EstadoEsperaSeleccionRFC     EstadoUsuario = "espera_seleccion_rfc"
+	EstadoEsperaCaptcha              EstadoUsuario = "espera_captcha"
+	EstadoEsperaAgregarRFC           EstadoUsuario = "espera_agregar_rfc"
+	EstadoEsperaSeleccionRFC         EstadoUsuario = "espera_seleccion_rfc"
+	EstadoCorrigeTicket              EstadoUsuario = "corrige_ticket"
 )
 
 // Bot implementa el bot de Telegram con polling y botones inline (multiusuario)
 type Bot struct {
-	api                 *tgbotapi.BotAPI
-	token               string
-	mode                string
-	factory             ServiceFactory                          // fábrica de servicios por tenant
-	chatID              int64                                   // chat ID del usuario propietario (legacy)
-	estadosUsuarios     map[int64]EstadoUsuario                 // estado de configuración por usuario
-	datosUsuario        map[int64]map[string]string             // datos temporales del usuario en configuración
-	comercioPendiente   map[int64]string                        // comercio pendiente de configurar por usuario
-	chatIDsAutorizados  map[int64]bool                          // lista blanca de chat_ids autorizados (V-03)
-	rateLimiter         *RateLimiter                            // rate limiting por usuario (V-04)
-	seguridadMu         sync.Mutex                              // protege chatIDsAutorizados
-	captchaPendiente    map[int64]*captchaPendienteData         // comercio y factura pendientes de resolver CAPTCHA (HU-26)
-	rfcSeleccionPendiente map[int64]*rfcSeleccionPendienteData // factura pendiente de seleccion RFC (HU-38)
+	api                   *tgbotapi.BotAPI
+	token                 string
+	mode                  string
+	factory               ServiceFactory                                     // fábrica de servicios por tenant
+	chatID                int64                                              // chat ID del usuario propietario (legacy)
+	estadosUsuarios       map[int64]EstadoUsuario                            // estado de configuración por usuario
+	datosUsuario          map[int64]map[string]string                        // datos temporales del usuario en configuración
+	comercioPendiente     map[int64]string                                   // comercio pendiente de configurar por usuario
+	chatIDsAutorizados    map[int64]bool                                     // lista blanca de chat_ids autorizados (V-03)
+	rateLimiter           *RateLimiter                                       // rate limiting por usuario (V-04)
+	seguridadMu           sync.Mutex                                         // protege chatIDsAutorizados
+	captchaPendiente      map[int64]*captchaPendienteData                    // comercio y factura pendientes de resolver CAPTCHA (HU-26)
+	rfcSeleccionPendiente map[int64]*rfcSeleccionPendienteData               // factura pendiente de seleccion RFC (HU-38)
+	sendFn                func(tgbotapi.Chattable) (tgbotapi.Message, error) // solo pruebas: reemplaza a api.Send
+	ticketPendiente       map[int64]*services.DatosTicket                    // ticket leído, esperando que el usuario lo confirme
 }
 
 // captchaPendienteData almacena los datos necesarios para retomar la facturación tras resolver el CAPTCHA
@@ -62,16 +66,16 @@ type captchaPendienteData struct {
 
 // rfcSeleccionPendienteData almacena la factura pendiente de seleccionar un RFC emisor (HU-38)
 type rfcSeleccionPendienteData struct {
-	factura  *domain.Factura
-	chatID   int64
+	factura *domain.Factura
+	chatID  int64
 }
 
 // RateLimiter implementa control de tasa de mensajes por usuario (V-04)
 type RateLimiter struct {
-	mu          sync.Mutex
-	mensajes    map[int64][]time.Time // timestamps de mensajes por chat_id
-	limite      int                   // máximo de mensajes por ventana
-	ventana     time.Duration         // ventana de tiempo
+	mu       sync.Mutex
+	mensajes map[int64][]time.Time // timestamps de mensajes por chat_id
+	limite   int                   // máximo de mensajes por ventana
+	ventana  time.Duration         // ventana de tiempo
 }
 
 // NewRateLimiter crea un rate limiter
@@ -124,15 +128,15 @@ func NewBot(token, mode string) (*Bot, error) {
 	log.Printf("Autorizado en cuenta %s", api.Self.UserName)
 
 	return &Bot{
-		api:                api,
-		token:              token,
-		mode:               mode,
-		estadosUsuarios:    make(map[int64]EstadoUsuario),
-		datosUsuario:       make(map[int64]map[string]string),
-		comercioPendiente:  make(map[int64]string),
-		chatIDsAutorizados: make(map[int64]bool),
-		rateLimiter:        NewRateLimiter(30, time.Minute), // 30 mensajes por minuto por usuario
-		captchaPendiente:   make(map[int64]*captchaPendienteData),
+		api:                   api,
+		token:                 token,
+		mode:                  mode,
+		estadosUsuarios:       make(map[int64]EstadoUsuario),
+		datosUsuario:          make(map[int64]map[string]string),
+		comercioPendiente:     make(map[int64]string),
+		chatIDsAutorizados:    make(map[int64]bool),
+		rateLimiter:           NewRateLimiter(30, time.Minute), // 30 mensajes por minuto por usuario
+		captchaPendiente:      make(map[int64]*captchaPendienteData),
 		rfcSeleccionPendiente: make(map[int64]*rfcSeleccionPendienteData),
 	}, nil
 }
@@ -174,7 +178,13 @@ func (b *Bot) IniciarPolling() error {
 			if !b.estaAutorizado(chatID) {
 				b.registrarChatIDAutorizado(chatID)
 			}
-			b.enviarMenuPrincipal(chatID)
+			_, onboardingSvc, _, err := b.getServiciosParaChat(chatID)
+			if err != nil {
+				log.Printf("No se pudo obtener la cuenta del chat %d: %v", chatID, err)
+				b.enviarMenuPrincipal(chatID)
+				continue
+			}
+			b.cmdStart(chatID, onboardingSvc)
 			continue
 		}
 		if comando == "config" {
@@ -187,13 +197,13 @@ func (b *Bot) IniciarPolling() error {
 				b.EnviarMensaje(chatID, "⚠️ Has excedido el límite de mensajes. Intenta de nuevo en un minuto.")
 				continue
 			}
-			// Para /config solo necesitamos onboardingSvc y tenantID
-			_, onboardingSvc, tenantID, err := b.getServiciosParaChat(chatID)
+			// Para /config solo necesitamos onboardingSvc
+			_, onboardingSvc, _, err := b.getServiciosParaChat(chatID)
 			if err != nil {
 				b.EnviarMensaje(chatID, "⚠️ No se pudo obtener tu cuenta. Envía /start primero.")
 				continue
 			}
-			b.iniciarConfiguracion(chatID, onboardingSvc, tenantID, chatID)
+			b.btnMisDatos(chatID, onboardingSvc)
 			continue
 		}
 
@@ -264,21 +274,67 @@ func (b *Bot) IniciarWebhook(url string) error {
 	return fmt.Errorf("webhook no implementado, usar polling")
 }
 
+// reComandoConGuion encuentra comandos como /mis_datos o /aceptar_privacidad. En Markdown de
+// Telegram el "_" abre una cursiva: sin escaparlo, Telegram rechaza el mensaje completo.
+var reComandoConGuion = regexp.MustCompile(`/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+`)
+
+// protegerMarkdown escapa los "_" de los comandos para que el mensaje sea Markdown válido.
+func protegerMarkdown(texto string) string {
+	return reComandoConGuion.ReplaceAllStringFunc(texto, func(c string) string {
+		return strings.ReplaceAll(c, "_", `\_`)
+	})
+}
+
+// send envía a Telegram (o a sendFn en pruebas).
+func (b *Bot) send(c tgbotapi.Chattable) (tgbotapi.Message, error) {
+	if b.sendFn != nil {
+		return b.sendFn(c)
+	}
+	return b.api.Send(c)
+}
+
+// enviarTexto manda un mensaje en Markdown. Si Telegram rechaza el formato (p. ej. un nombre
+// con "_" o "*"), lo registra y lo reenvía como texto plano para que el usuario no se quede sin
+// respuesta.
+func (b *Bot) enviarTexto(msg tgbotapi.MessageConfig) error {
+	msg.Text = protegerMarkdown(msg.Text)
+	msg.ParseMode = "Markdown"
+	_, err := b.send(msg)
+	if err == nil {
+		return nil
+	}
+	log.Printf("Telegram rechazó un mensaje para chat %d: %v", msg.ChatID, err)
+	if !strings.Contains(strings.ToLower(err.Error()), "parse") {
+		return err
+	}
+	msg.ParseMode = ""
+	msg.Text = strings.ReplaceAll(msg.Text, `\_`, "_")
+	if _, err2 := b.send(msg); err2 != nil {
+		log.Printf("Tampoco se pudo enviar como texto plano a chat %d: %v", msg.ChatID, err2)
+		return err2
+	}
+	return nil
+}
+
 // EnviarMensaje envía un texto por Telegram
 func (b *Bot) EnviarMensaje(chatID int64, texto string) error {
-	msg := tgbotapi.NewMessage(chatID, texto)
-	msg.ParseMode = "Markdown"
-	_, err := b.api.Send(msg)
-	return err
+	return b.enviarTexto(tgbotapi.NewMessage(chatID, texto))
 }
 
 // EnviarMensajeConBotones envía un texto con botones inline
+// EnviarOpciones manda un mensaje con un botón por opción (ports.TelegramConOpciones).
+func (b *Bot) EnviarOpciones(chatID int64, texto string, opciones []ports.Opcion) error {
+	var filas [][]tgbotapi.InlineKeyboardButton
+	for _, o := range opciones {
+		filas = append(filas, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(o.Texto, o.Dato)))
+	}
+	return b.EnviarMensajeConBotones(chatID, texto, filas)
+}
+
 func (b *Bot) EnviarMensajeConBotones(chatID int64, texto string, botones [][]tgbotapi.InlineKeyboardButton) error {
 	msg := tgbotapi.NewMessage(chatID, texto)
-	msg.ParseMode = "Markdown"
 	msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(botones...)
-	_, err := b.api.Send(msg)
-	return err
+	return b.enviarTexto(msg)
 }
 
 // EnviarDocumento envía un archivo por Telegram
@@ -288,7 +344,7 @@ func (b *Bot) EnviarDocumento(chatID int64, contenido []byte, nombreArchivo stri
 		Bytes: contenido,
 	}
 	msg := tgbotapi.NewDocument(chatID, fileBytes)
-	_, err := b.api.Send(msg)
+	_, err := b.send(msg)
 	return err
 }
 
@@ -320,6 +376,9 @@ func (b *Bot) descargarArchivoDeTelegram(fileID string) ([]byte, error) {
 
 // responderCallback responde a un callback query para quitar el "loading" del botón
 func (b *Bot) responderCallback(callbackID string, texto string) error {
+	if b.api == nil { // pruebas
+		return nil
+	}
 	callback := tgbotapi.NewCallback(callbackID, texto)
 	_, err := b.api.Request(callback)
 	return err
@@ -346,11 +405,37 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		return
 	}
 
+	// Dato del ticket a corregir: "btn_ticket_campo_total"
+	if strings.HasPrefix(data, "btn_ticket_campo_") {
+		b.pedirCorreccionTicket(chatID, strings.TrimPrefix(data, "btn_ticket_campo_"))
+		return
+	}
+
+	// Régimen elegido con botón en la captura manual: "btn_regimen_626"
+	if strings.HasPrefix(data, "btn_regimen_") {
+		if b.getEstadoUsuario(chatID) != EstadoEsperaRegimen {
+			b.continuarConfiguracion(chatID, onboardingSvc, false)
+			return
+		}
+		b.procesarRegimen(chatID, strings.TrimPrefix(data, "btn_regimen_"), onboardingSvc, tenantID, chatID)
+		return
+	}
+
 	switch data {
 	case "menu_principal":
+		b.limpiarDatosUsuario(chatID) // salir de cualquier paso a medias
 		b.enviarMenuPrincipal(chatID)
 	case "btn_config":
+		b.btnMisDatos(chatID, onboardingSvc)
+	case "btn_cfg_manual":
 		b.iniciarConfiguracion(chatID, onboardingSvc, tenantID, chatID)
+	case "btn_cfg_continuar":
+		b.btnContinuarConfig(chatID, onboardingSvc)
+	case "btn_cfg_omitir_correo":
+		b.limpiarDatosUsuario(chatID)
+		b.continuarConfiguracion(chatID, onboardingSvc, false)
+	case "btn_rechazar_privacidad":
+		b.btnRechazarPrivacidad(chatID)
 	case "btn_config_rfc":
 		b.pedirRFC(chatID, onboardingSvc, tenantID, chatID)
 	case "btn_config_nombre":
@@ -365,8 +450,8 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		b.btnConfigurarDrive(chatID, onboardingSvc, tenantID)
 	case "btn_config_sheets":
 		b.btnConfigurarSheets(chatID, onboardingSvc, tenantID)
-	case "btn_config_saltar":
-		b.saltarPasoConfig(chatID, onboardingSvc, tenantID, chatID)
+	case "btn_config_saltar": // botón de mensajes anteriores al asistente nuevo
+		b.continuarConfiguracion(chatID, onboardingSvc, false)
 	case "btn_estado":
 		b.cmdEstado(chatID, facturacionSvc)
 	case "btn_comercios":
@@ -381,6 +466,32 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		b.btnConfigurarDrive(chatID, onboardingSvc, tenantID)
 	case "btn_sheets":
 		b.btnConfigurarSheets(chatID, onboardingSvc, tenantID)
+	case "btn_ticket_confirmar":
+		b.confirmarTicket(chatID, facturacionSvc)
+	case "btn_ticket_corregir":
+		b.elegirCampoTicket(chatID)
+	case "btn_ticket_ver":
+		b.mostrarTicketLeido(chatID)
+	case "btn_ticket_cancelar":
+		b.limpiarDatosUsuario(chatID)
+		delete(b.ticketPendiente, chatID)
+		b.EnviarMensaje(chatID, "Listo, descarté ese ticket. Cuando quieras, mándame otro.")
+	case "btn_portal_ticket":
+		if portal := b.getDatoUsuario(chatID, "portal_sugerido"); portal != "" && b.getEstadoUsuario(chatID) == EstadoEsperaPortalComercio {
+			b.procesarPortalComercio(chatID, portal, facturacionSvc, tenantID)
+		} else {
+			b.enviarMenuPrincipal(chatID)
+		}
+	case "btn_receta_ensenar":
+		go facturacionSvc.EnsenarPortal(chatID)
+	case "btn_receta_ia":
+		facturacionSvc.ExplorarConIA(chatID)
+	case "btn_receta_manual":
+		facturacionSvc.FacturaManual(chatID)
+	case "btn_receta_aprobar":
+		facturacionSvc.AprobarReceta(chatID, true)
+	case "btn_receta_descartar":
+		facturacionSvc.AprobarReceta(chatID, false)
 	case "btn_credenciales_saltar":
 		b.finalizarComercioNuevo(chatID, facturacionSvc, tenantID)
 	case "btn_aceptar_privacidad":
@@ -402,7 +513,7 @@ Selecciona una opción:
 
 	botones := [][]tgbotapi.InlineKeyboardButton{
 		{
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ 1. Configurar mis datos", "btn_config"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ 1. Mis datos fiscales", "btn_config"),
 		},
 		{
 			tgbotapi.NewInlineKeyboardButtonData("📊 2. Estado de mis facturas", "btn_estado"),
@@ -428,33 +539,6 @@ Selecciona una opción:
 	}
 
 	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// btnFacturar solicita al usuario que envíe una foto de ticket (multiusuario)
-func (b *Bot) btnFacturar(chatID int64, onboardingSvc *services.OnboardingService) {
-	if onboardingSvc == nil {
-		b.EnviarMensaje(chatID, "⚠️ Servicio no disponible")
-		return
-	}
-
-	usuario, err := onboardingSvc.ObtenerUsuarioEmisor()
-	if err != nil || !usuario.Configurado {
-		b.EnviarMensajeConBotones(chatID,
-			"⚠️ Primero configura tus datos fiscales antes de facturar.",
-			[][]tgbotapi.InlineKeyboardButton{
-				{tgbotapi.NewInlineKeyboardButtonData("⚙️ Configurar ahora", "btn_config")},
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-			},
-		)
-		return
-	}
-
-	if !usuario.ConsentimientoPrivacidad {
-		b.EnviarMensaje(chatID, "⚠️ Antes de facturar debes aceptar el aviso de privacidad. Usa el comando /privacidad.")
-		return
-	}
-
-	b.EnviarMensaje(chatID, "📷 Envía una foto de tu ticket o factura para empezar la facturación CFDI.")
 }
 
 // btnConfigurarDrive solicita configurar Google Drive (multiusuario)
@@ -496,9 +580,11 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message, facturacionSvc *services.Fac
 
 	switch comando {
 	case "start":
-		b.enviarMenuPrincipal(chatID)
+		b.cmdStart(chatID, onboardingSvc)
 	case "config":
-		b.iniciarConfiguracion(chatID, onboardingSvc, tenantID, chatID)
+		b.btnMisDatos(chatID, onboardingSvc)
+	case "aceptar_privacidad":
+		b.btnAceptarPrivacidad(chatID, onboardingSvc, chatID)
 	case "estado":
 		b.cmdEstado(chatID, facturacionSvc)
 	case "comercios":
@@ -537,243 +623,16 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message, facturacionSvc *services.Fac
 	}
 }
 
-// cmdStart envía el menú principal con botones
-func (b *Bot) cmdStart(chatID int64) {
-	b.enviarMenuPrincipal(chatID)
-}
-
-// iniciarConfiguracion comienza el flujo paso a paso de configuración (multiusuario)
-func (b *Bot) iniciarConfiguracion(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
+// cmdStart: si la cuenta no está configurada arranca (o retoma) el asistente; si ya lo está,
+// muestra el menú principal.
+func (b *Bot) cmdStart(chatID int64, onboardingSvc *services.OnboardingService) {
 	b.limpiarDatosUsuario(chatID)
-	b.pedirRFC(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// pedirRFC solicita el RFC del usuario (multiusuario)
-func (b *Bot) pedirRFC(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaRFC)
-
-	texto := `
-⚙️ *Configuración - Paso 1 de 7*
-
-Ingresa tu *RFC* (con homoclave, 12 o 13 caracteres):
-
-Ejemplo: ` + "`XEXX010101000`" + `
-
-También puedes enviar tu carta de situación fiscal (PDF del SAT) para extraerlo automáticamente.
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirNombre solicita el nombre o razón social (multiusuario)
-func (b *Bot) pedirNombre(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaNombre)
-
-	texto := `
-⚙️ *Configuración - Paso 2 de 7*
-
-Ingresa tu *nombre o razón social*:
-
-Ejemplo: ` + "`Juan Pérez`" + ` o ` + "`Mi Empresa S.A. de C.V.`" + `
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirRegimen solicita el régimen fiscal (multiusuario)
-func (b *Bot) pedirRegimen(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaRegimen)
-
-	texto := `
-⚙️ *Configuración - Paso 3 de 7*
-
-Ingresa tu *régimen fiscal* (SAT):
-
-Ejemplo: ` + "`601`" + ` (General de personas físicas)
-
-Si no lo sabes, escribe "Desconocido".
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirCP solicita el código postal (multiusuario)
-func (b *Bot) pedirCP(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaCP)
-
-	texto := `
-⚙️ *Configuración - Paso 4 de 7*
-
-Ingresa tu *código postal* (5 dígitos):
-
-Ejemplo: ` + "`06500`" + `
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirCorreo solicita el correo electrónico (multiusuario)
-func (b *Bot) pedirCorreo(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaCorreo)
-
-	texto := `
-⚙️ *Configuración - Paso 5 de 7*
-
-Ingresa tu *correo electrónico*:
-
-Ejemplo: ` + "`usuario@email.com`" + `
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirDrive solicita la carpeta de Google Drive (multiusuario)
-func (b *Bot) pedirDrive(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaDrive)
-
-	texto := `
-☁️ *Configuración - Paso 6 de 7*
-
-Envía el *ID o URL de la carpeta de Google Drive* donde se guardarán tus facturas (XML y PDF).
-
-Ejemplo: ` + "`https://drive.google.com/drive/folders/abc123`" + ` o solo ` + "`abc123`" + `
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// pedirSheets solicita la hoja de Google Sheets (multiusuario)
-func (b *Bot) pedirSheets(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	b.setEstadoUsuario(chatID, EstadoEsperaSheets)
-
-	texto := `
-📋 *Configuración - Paso 7 de 7*
-
-Envía el *ID o URL de tu hoja de Google Sheets* donde se registrarán las facturas.
-
-Ejemplo: ` + "`https://docs.google.com/spreadsheets/d/abc123`" + ` o solo ` + "`abc123`" + `
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// saltarPasoConfig avanza al siguiente paso omitiendo el actual (multiusuario)
-func (b *Bot) saltarPasoConfig(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	estado := b.getEstadoUsuario(chatID)
-
-	switch estado {
-	case EstadoEsperaRFC:
-		b.pedirNombre(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaNombre:
-		b.pedirRegimen(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaRegimen:
-		b.pedirCP(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaCP:
-		b.pedirCorreo(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaCorreo:
-		b.pedirDrive(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaDrive:
-		b.pedirSheets(chatID, onboardingSvc, tenantID, userChatID)
-	case EstadoEsperaSheets:
-		b.finalizarConfiguracion(chatID, onboardingSvc, tenantID, userChatID)
-	default:
-		b.enviarMenuPrincipal(chatID)
-	}
-}
-
-// finalizarConfiguracion guarda todos los datos y termina la configuración (multiusuario)
-func (b *Bot) finalizarConfiguracion(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	datos := b.datosUsuario[chatID]
-
-	if datos == nil {
+	paso := pasoPendiente(onboardingSvc)
+	if paso == pasoListo {
 		b.enviarMenuPrincipal(chatID)
 		return
 	}
-
-	rfc := datos["rfc"]
-	nombre := datos["nombre"]
-	regimen := datos["regimen"]
-	cp := datos["cp"]
-	correo := datos["correo"]
-
-	if rfc == "" {
-		b.EnviarMensajeConBotones(chatID,
-			"⚠️ El RFC es obligatorio para configurar tus datos fiscales.",
-			[][]tgbotapi.InlineKeyboardButton{
-				{tgbotapi.NewInlineKeyboardButtonData("⚙️ Ingresar RFC", "btn_config_rfc")},
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-			},
-		)
-		return
-	}
-
-	err := onboardingSvc.ConfigurarUsuarioEmisor(rfc, nombre, regimen, cp, correo, userChatID)
-	if err != nil {
-		b.EnviarMensajeConBotones(chatID,
-			fmt.Sprintf("❌ Error: %s", err.Error()),
-			[][]tgbotapi.InlineKeyboardButton{
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Intentar de nuevo", "btn_config")},
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-			},
-		)
-		return
-	}
-
-	b.limpiarDatosUsuario(chatID)
-
-	texto := `
-✅ *Configuración completada*
-
-Tus datos fiscales han sido guardados:
-• RFC: ` + rfc + `
-• Nombre: ` + nombre + `
-• Régimen: ` + regimen + `
-• CP: ` + cp + `
-
-Ahora puedes facturar tickets por este chat.
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("📷 Facturar ticket", "btn_facturar")},
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
+	b.continuarConfiguracion(chatID, onboardingSvc, paso == pasoDatosFiscales)
 }
 
 // cmdEstado muestra el estado de las facturas (multiusuario)
@@ -862,45 +721,6 @@ Cada día a las 23:59 (CDMX) si hay facturas nuevas.
 `
 
 	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-	}
-
-	b.EnviarMensajeConBotones(chatID, texto, botones)
-}
-
-// cmdPrivacidad muestra el aviso de privacidad y registra el consentimiento (HU-22)
-func (b *Bot) cmdPrivacidad(chatID int64, onboardingSvc *services.OnboardingService) {
-	texto := `
-🔒 *Aviso de Privacidad*
-
-Responsable: Asistente Facturación CFDI (México)
-
-Datos que recopilamos:
-• RFC, nombre, régimen fiscal, código postal, correo electrónico (datos fiscales)
-• ID de carpeta de Google Drive y ID de hoja de Google Sheets (configuración)
-• Credenciales de portales de comercio (cifradas)
-• Historial de facturas y tickets
-
-Finalidad:
-• Emitir facturas CFDI en tu nombre ante portales de comercios
-• Almacenar XML y PDF en tu Google Drive
-• Registrar facturas en tu Google Sheets
-• Enviarte notificaciones por Telegram
-
-Derechos ARCO (HU-22):
-• Acceso: usa /mis_datos para ver tu información
-• Rectificación: actualiza tus datos con /config
-• Cancelación: usa /borrar_cuenta para eliminar tus datos
-• Oposición: puedes dejar de usar el servicio en cualquier momento
-
-Consentimiento:
-Al usar este bot aceptas el tratamiento de tus datos conforme a este aviso y a la LFPDPPP 2025.
-
-Para aceptar el aviso y continuar, escribe /aceptar_privacidad.
-`
-
-	botones := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("✅ Aceptar privacidad", "btn_aceptar_privacidad")},
 		{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
 	}
 
@@ -1401,17 +1221,6 @@ func (b *Bot) procesarSeleccionRFC(chatID int64, texto string, facturacionSvc *s
 	b.enviarMenuPrincipal(chatID)
 }
 
-// btnAceptarPrivacidad registra el consentimiento de privacidad (HU-22)
-func (b *Bot) btnAceptarPrivacidad(chatID int64, onboardingSvc *services.OnboardingService, userChatID int64) {
-	err := onboardingSvc.AceptarPrivacidad(userChatID)
-	if err != nil {
-		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error registrando consentimiento: %s", err.Error()))
-		return
-	}
-	b.EnviarMensaje(chatID, "✅ Has aceptado el aviso de privacidad. Ya puedes usar el servicio.")
-	b.enviarMenuPrincipal(chatID)
-}
-
 // btnConfirmarBorrar ejecuta el borrado de cuenta (HU-22)
 func (b *Bot) btnConfirmarBorrar(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64) {
 	err := onboardingSvc.BorrarCuenta(tenantID)
@@ -1430,16 +1239,10 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message, facturacionSvc *services.Factur
 		return
 	}
 
-	// Verificar que el usuario emisor esté configurado
-	usuario, err := onboardingSvc.ObtenerUsuarioEmisor()
-	if err != nil || !usuario.Configurado {
-		b.EnviarMensajeConBotones(chatID,
-			"⚠️ Primero configura tus datos fiscales antes de enviar tickets.",
-			[][]tgbotapi.InlineKeyboardButton{
-				{tgbotapi.NewInlineKeyboardButtonData("⚙️ Configurar ahora", "btn_config")},
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-			},
-		)
+	// Si la cuenta no está lista (datos fiscales o privacidad), retomar el asistente
+	if pasoPendiente(onboardingSvc) != pasoListo {
+		b.EnviarMensaje(chatID, "Antes de facturar este ticket terminemos de configurar tu cuenta (solo es una vez). Después me lo vuelves a mandar.")
+		b.continuarConfiguracion(chatID, onboardingSvc, false)
 		return
 	}
 
@@ -1455,56 +1258,84 @@ func (b *Bot) manejarFoto(msg *tgbotapi.Message, facturacionSvc *services.Factur
 		return
 	}
 
-	b.EnviarMensaje(chatID, "📷 Foto recibida. Procesando ticket...")
+	b.EnviarMensaje(chatID, "📷 Foto recibida. Leyendo el ticket...")
+	b.leerYMostrarTicket(chatID, contenido, facturacionSvc)
+}
 
-	// Procesar el ticket a través del servicio de facturación
-	err = facturacionSvc.ProcesarTicket(chatID, contenido)
-	if err != nil {
-		log.Printf("Error procesando ticket: %v", err)
-		// Detectar si es un CAPTCHA pendiente (HU-26)
-		if errors.Is(err, services.ErrCaptchaPendiente) {
-			b.setEstadoUsuario(chatID, EstadoEsperaCaptcha)
-			b.EnviarMensaje(chatID, "📋 Esperando tu respuesta con la solución del CAPTCHA. Envía el texto del CAPTCHA como respuesta a este mensaje.")
-			return
-		}
-		// Detectar si requiere selección de RFC (HU-38)
-		if errors.Is(err, services.ErrRFCSeleccionRequerida) {
-			rfcs, errList := facturacionSvc.ListarRFCsEmisor()
-			if errList != nil {
-				b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo RFCs: %s", errList.Error()))
-				return
-			}
-			if len(rfcs) == 0 {
-				b.EnviarMensaje(chatID, "⚠️ No tienes RFCs registrados. Usa /agregar_rfc para registrar uno.")
-				return
-			}
-			b.setEstadoUsuario(chatID, EstadoEsperaSeleccionRFC)
-			texto := "🆔 *Selecciona un RFC para facturar:*\n\nResponde con el número del RFC que deseas usar:\n\n"
-			for i, r := range rfcs {
-				principal := ""
-				if r.EsPrincipal {
-					principal = " ⭐ (PRINCIPAL)"
-				}
-				texto += fmt.Sprintf("%d. %s - %s%s\n", i+1, r.RFC, r.Nombre, principal)
-			}
-			texto += "\nEjemplo: responde '1' para usar el primer RFC."
-			b.EnviarMensaje(chatID, texto)
-			return
-		}
-		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error procesando ticket: %s", err.Error()))
+// manejarErrorTicket responde a un error al leer o facturar un ticket (CAPTCHA, selección de
+// RFC o un error que el servicio ya le explicó al usuario).
+func (b *Bot) manejarErrorTicket(chatID int64, err error, facturacionSvc *services.FacturacionService) {
+	log.Printf("Error procesando ticket: %v", err)
+	// Detectar si es un CAPTCHA pendiente (HU-26)
+	if errors.Is(err, services.ErrCaptchaPendiente) {
+		b.setEstadoUsuario(chatID, EstadoEsperaCaptcha)
+		b.EnviarMensaje(chatID, "📋 Esperando tu respuesta con la solución del CAPTCHA. Envía el texto del CAPTCHA como respuesta a este mensaje.")
 		return
 	}
-
-	// Si el servicio detectó un comercio nuevo, entrar en flujo de configuración de comercio (HU-05, HU-06)
-	comercioDetectado := facturacionSvc.ObtenerComercioDetectado()
-	if comercioDetectado != nil {
-		b.setEstadoUsuario(chatID, EstadoEsperaPortalComercio)
-		b.setDatoUsuario(chatID, "comercio_nombre", comercioDetectado.Nombre)
-		b.EnviarMensaje(chatID, "✅ Ticket recibido. Detectamos un comercio nuevo. Ahora configura su portal de facturación.")
+	// Detectar si requiere selección de RFC (HU-38)
+	if errors.Is(err, services.ErrRFCSeleccionRequerida) {
+		rfcs, errList := facturacionSvc.ListarRFCsEmisor()
+		if errList != nil {
+			b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error obteniendo RFCs: %s", errList.Error()))
+			return
+		}
+		if len(rfcs) == 0 {
+			b.EnviarMensaje(chatID, "⚠️ No tienes RFCs registrados. Usa /agregar_rfc para registrar uno.")
+			return
+		}
+		b.setEstadoUsuario(chatID, EstadoEsperaSeleccionRFC)
+		texto := "🆔 *Selecciona un RFC para facturar:*\n\nResponde con el número del RFC que deseas usar:\n\n"
+		for i, r := range rfcs {
+			principal := ""
+			if r.EsPrincipal {
+				principal = " ⭐ (PRINCIPAL)"
+			}
+			texto += fmt.Sprintf("%d. %s - %s%s\n", i+1, r.RFC, r.Nombre, principal)
+		}
+		texto += "\nEjemplo: responde '1' para usar el primer RFC."
+		b.EnviarMensaje(chatID, texto)
 		return
 	}
+	b.avisarErrorTicket(chatID, err)
+}
 
-	b.EnviarMensaje(chatID, "✅ Ticket recibido y en proceso de facturación.")
+// avisarErrorTicket solo manda un mensaje si el servicio no le explicó ya el problema al usuario.
+func (b *Bot) avisarErrorTicket(chatID int64, err error) {
+	if errors.Is(err, services.ErrUsuarioNotificado) {
+		return
+	}
+	b.EnviarMensaje(chatID, "❌ No pude terminar de procesar este ticket. Intenta de nuevo en unos minutos; si se repite, revisa el log del bot.")
+}
+
+// despuesDeProcesarTicket: si el comercio es nuevo, propone el portal impreso en el ticket
+// (HU-05, HU-06); si no, confirma que la factura está en proceso.
+func (b *Bot) despuesDeProcesarTicket(chatID int64, facturacionSvc *services.FacturacionService) {
+	comercio := facturacionSvc.ObtenerComercioDetectado()
+	if comercio == nil {
+		b.EnviarMensaje(chatID, "✅ Ticket recibido y en proceso de facturación.")
+		return
+	}
+	b.setEstadoUsuario(chatID, EstadoEsperaPortalComercio)
+	b.setDatoUsuario(chatID, "comercio_nombre", comercio.Nombre)
+
+	texto := "🏪 Es la primera vez que facturo en *" + comercio.Nombre + "*."
+	if pasos := facturacionSvc.ObtenerInstruccionesDetectadas(); pasos != "" {
+		texto += "\n\nEl ticket dice:\n" + pasos
+	}
+	if comercio.PortalURL != "" {
+		b.setDatoUsuario(chatID, "portal_sugerido", comercio.PortalURL)
+		texto += "\n\nEncontré en el ticket que se factura en:\n" + comercio.PortalURL +
+			"\n\n¿Uso ese portal? Si es otro, escríbeme la dirección."
+		b.EnviarMensajeConBotones(chatID, texto, [][]tgbotapi.InlineKeyboardButton{
+			{tgbotapi.NewInlineKeyboardButtonData("✅ Usar este portal", "btn_portal_ticket")},
+			{tgbotapi.NewInlineKeyboardButtonData("❌ Cancelar", "menu_principal")},
+		})
+		return
+	}
+	texto += "\n\nNo encontré en el ticket la dirección del portal de facturación. Normalmente viene impresa al final del ticket: escríbemela."
+	b.EnviarMensajeConBotones(chatID, texto, [][]tgbotapi.InlineKeyboardButton{
+		{tgbotapi.NewInlineKeyboardButtonData("❌ Cancelar", "menu_principal")},
+	})
 }
 
 // nombreSugiereConstancia reconoce los nombres habituales del PDF de la Constancia de
@@ -1529,7 +1360,7 @@ func (b *Bot) procesarConstancia(chatID int64, contenido []byte, onboardingSvc *
 	b.EnviarMensaje(chatID, "📄 Constancia de Situación Fiscal recibida. Leyendo tus datos...")
 
 	botonConfigurar := [][]tgbotapi.InlineKeyboardButton{
-		{tgbotapi.NewInlineKeyboardButtonData("⚙️ Capturar mis datos", "btn_config")},
+		{tgbotapi.NewInlineKeyboardButtonData("✍️ Capturar mis datos", "btn_cfg_manual")},
 	}
 
 	datos, err := onboardingSvc.ExtraerCartaSituacion(contenido)
@@ -1570,11 +1401,10 @@ func (b *Bot) procesarConstancia(chatID int64, contenido []byte, onboardingSvc *
 		return
 	}
 
-	b.EnviarMensajeConBotones(chatID,
-		"✅ Guardé tus datos fiscales de la constancia:\n\n"+resumen+"\n\nSi algo no es correcto, puedes corregirlo en Configurar mis datos.",
-		[][]tgbotapi.InlineKeyboardButton{
-			{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-		})
+	// Sale de cualquier paso de captura a medias (antes se quedaba esperando un RFC escrito y
+	// tomaba "qué sigue?" como RFC) y sigue el asistente con la confirmación.
+	b.limpiarDatosUsuario(chatID)
+	b.confirmarDatosFiscales(chatID, onboardingSvc)
 }
 
 // manejarDocumento procesa un documento enviado (PDF, carta de situación fiscal) (multiusuario)
@@ -1603,18 +1433,17 @@ func (b *Bot) manejarDocumento(msg *tgbotapi.Message, facturacionSvc *services.F
 		return
 	}
 
-	// Si es un PDF de ticket, procesarlo
-	if strings.HasSuffix(nombreLower, ".pdf") {
-		b.EnviarMensaje(chatID, "📄 PDF recibido. Procesando ticket...")
-
-		err = facturacionSvc.ProcesarTicket(chatID, contenido)
-		if err != nil {
-			log.Printf("Error procesando PDF: %v", err)
-			b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error procesando PDF: %s", err.Error()))
+	// Ticket en PDF o foto mandada como archivo
+	esImagen := strings.HasPrefix(documento.MimeType, "image/") || strings.HasSuffix(nombreLower, ".jpg") ||
+		strings.HasSuffix(nombreLower, ".jpeg") || strings.HasSuffix(nombreLower, ".png") || strings.HasSuffix(nombreLower, ".heic")
+	if strings.HasSuffix(nombreLower, ".pdf") || esImagen {
+		if pasoPendiente(onboardingSvc) != pasoListo {
+			b.EnviarMensaje(chatID, "Antes de facturar este ticket terminemos de configurar tu cuenta (solo es una vez). Después me lo vuelves a mandar.")
+			b.continuarConfiguracion(chatID, onboardingSvc, false)
 			return
 		}
-
-		b.EnviarMensaje(chatID, "✅ PDF procesado y en proceso de facturación.")
+		b.EnviarMensaje(chatID, "📄 Archivo recibido. Leyendo el ticket...")
+		b.leerYMostrarTicket(chatID, contenido, facturacionSvc)
 		return
 	}
 
@@ -1627,6 +1456,20 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 	texto := strings.TrimSpace(msg.Text)
 
 	log.Printf("Texto recibido de chat %d: %s", chatID, texto)
+
+	// Un portal está esperando el CAPTCHA de este chat, o hay una ventana de «enséñame» abierta
+	if facturacionSvc != nil && facturacionSvc.EsperaCaptcha(chatID) {
+		if facturacionSvc.ResponderCaptcha(chatID, texto) {
+			b.EnviarMensaje(chatID, "👍 Gracias, sigo con el portal.")
+			return
+		}
+	}
+	if facturacionSvc != nil && facturacionSvc.EnsenanzaActiva(chatID) {
+		if t := strings.ToLower(texto); strings.HasPrefix(t, "termin") || t == "listo" || t == "ya" {
+			go facturacionSvc.TerminarEnsenanza(chatID)
+			return
+		}
+	}
 
 	// Si el usuario está en un estado de configuración, procesar el dato según el paso
 	estado := b.getEstadoUsuario(chatID)
@@ -1667,6 +1510,28 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 		return
 	case EstadoEsperaAgregarRFC:
 		b.procesarAgregarRFC(chatID, texto, onboardingSvc, tenantID)
+		return
+	case EstadoCorrigeTicket:
+		b.procesarCorreccionTicket(chatID, texto)
+		return
+	case EstadoEsperaDatosFiscales:
+		// Si escribe directo su RFC, arrancamos la captura con él; si no, recordamos el paso.
+		if validarRFCMexicano(texto) {
+			b.procesarRFC(chatID, texto, onboardingSvc, tenantID, chatID)
+			return
+		}
+		b.pedirDatosFiscales(chatID, false)
+		return
+	}
+
+	// Mientras la cuenta no esté configurada, cualquier mensaje retoma el asistente en el paso
+	// que falta ("qué sigue?", "hola", "ayuda"...).
+	if pasoPendiente(onboardingSvc) != pasoListo {
+		b.continuarConfiguracion(chatID, onboardingSvc, false)
+		return
+	}
+	if t := strings.ToLower(texto); strings.Contains(t, "sigue") || strings.Contains(t, "siguiente") {
+		b.EnviarMensaje(chatID, "Tu cuenta ya está configurada ✅. Mándame la foto o el PDF de tu ticket y pido la factura.")
 		return
 	}
 
@@ -1786,82 +1651,6 @@ func (b *Bot) generarRespuestaPersonal(texto string) string {
 	return ""
 }
 
-// procesarRFC guarda el RFC y pide el nombre (multiusuario)
-func (b *Bot) procesarRFC(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if !validarRFCMexicano(texto) {
-		b.EnviarMensajeConBotones(chatID,
-			"❌ RFC inválido. Debe tener 12 o 13 caracteres.\n\nEjemplo: `XEXX010101000`",
-			[][]tgbotapi.InlineKeyboardButton{
-				{tgbotapi.NewInlineKeyboardButtonData("⏭️ Saltar paso", "btn_config_saltar")},
-				{tgbotapi.NewInlineKeyboardButtonData("🔙 Menú principal", "menu_principal")},
-			},
-		)
-		return
-	}
-	b.setDatoUsuario(chatID, "rfc", texto)
-	b.pedirNombre(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarNombre guarda el nombre y pide el régimen (multiusuario)
-func (b *Bot) procesarNombre(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.pedirRegimen(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "nombre", texto)
-	b.pedirRegimen(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarRegimen guarda el régimen y pide el CP (multiusuario)
-func (b *Bot) procesarRegimen(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.pedirCP(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "regimen", texto)
-	b.pedirCP(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarCP guarda el CP y pide el correo (multiusuario)
-func (b *Bot) procesarCP(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.pedirCorreo(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "cp", texto)
-	b.pedirCorreo(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarCorreo guarda el correo y pide Drive (multiusuario)
-func (b *Bot) procesarCorreo(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.pedirDrive(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "correo", texto)
-	b.pedirDrive(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarDrive guarda el ID de Drive y pide Sheets (multiusuario)
-func (b *Bot) procesarDrive(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.pedirSheets(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "drive", texto)
-	b.pedirSheets(chatID, onboardingSvc, tenantID, userChatID)
-}
-
-// procesarSheets guarda el ID de Sheets y finaliza (multiusuario)
-func (b *Bot) procesarSheets(chatID int64, texto string, onboardingSvc *services.OnboardingService, tenantID int64, userChatID int64) {
-	if texto == "" {
-		b.finalizarConfiguracion(chatID, onboardingSvc, tenantID, userChatID)
-		return
-	}
-	b.setDatoUsuario(chatID, "sheets", texto)
-	b.finalizarConfiguracion(chatID, onboardingSvc, tenantID, userChatID)
-}
-
 // procesarPortalComercio procesa la URL del portal de facturación del comercio nuevo (HU-06, multiusuario)
 func (b *Bot) procesarPortalComercio(chatID int64, texto string, facturacionSvc *services.FacturacionService, tenantID int64) {
 	if texto == "" {
@@ -1915,8 +1704,8 @@ func (b *Bot) procesarCredencialesComercio(chatID int64, texto string, facturaci
 		chatID,
 		nombreComercio,
 		portal,
-		"", // dominioOficial (pendiente de implementar HU-32)
-		30, // plazoFacturacionDias (valor por defecto)
+		"",            // dominioOficial (pendiente de implementar HU-32)
+		30,            // plazoFacturacionDias (valor por defecto)
 		usuario != "", // requiere credenciales si hay usuario
 		usuario,
 		contrasena,
@@ -1949,8 +1738,8 @@ func (b *Bot) finalizarComercioNuevo(chatID int64, facturacionSvc *services.Fact
 		chatID,
 		nombreComercio,
 		portal,
-		"", // dominioOficial
-		30, // plazoFacturacionDias
+		"",    // dominioOficial
+		30,    // plazoFacturacionDias
 		false, // no requiere credenciales
 		"",
 		"",

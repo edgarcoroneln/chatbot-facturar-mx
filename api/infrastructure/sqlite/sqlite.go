@@ -2,6 +2,9 @@ package sqlite
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -22,6 +25,11 @@ func NewRepository(path string) (*Repository, error) {
 		return nil, err
 	}
 
+	// Primero se agregan columnas faltantes a tablas de versiones anteriores (los índices de
+	// crearTablas dependen de ellas) y después se crean tablas e índices que no existan.
+	if err := migrarColumnas(db); err != nil {
+		return nil, err
+	}
 	if err := crearTablas(db); err != nil {
 		return nil, err
 	}
@@ -61,7 +69,11 @@ func crearTablas(db *sql.DB) error {
 			uso_cfdi TEXT,
 			estatus_sat TEXT,
 			uuid TEXT,
-			rfc_emisor_id INTEGER DEFAULT 0
+			rfc_emisor_id INTEGER DEFAULT 0,
+			folio_ticket TEXT DEFAULT '',
+			codigo_facturacion TEXT DEFAULT '',
+			sucursal TEXT DEFAULT '',
+			rfc_comercio TEXT DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_facturas_tenant ON facturas(tenant_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_facturas_estado_tenant ON facturas(estado, tenant_id)`,
@@ -83,6 +95,25 @@ func crearTablas(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_comercios_tenant ON comercios(tenant_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_comercios_nombre_tenant ON comercios(nombre, tenant_id)`,
+		// Recetas de portal (compartidas) y credenciales de portal por usuario (cifradas)
+		`CREATE TABLE IF NOT EXISTS receta_portal (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			dominio TEXT NOT NULL UNIQUE,
+			nombre TEXT DEFAULT '',
+			pasos TEXT NOT NULL,
+			origen TEXT DEFAULT '',
+			estado TEXT DEFAULT 'borrador',
+			exitos INTEGER DEFAULT 0,
+			fallas INTEGER DEFAULT 0,
+			actualizada TEXT DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS credencial_portal (
+			tenant_id INTEGER NOT NULL,
+			dominio TEXT NOT NULL,
+			usuario TEXT DEFAULT '',
+			contrasena_cifrada TEXT DEFAULT '',
+			PRIMARY KEY (tenant_id, dominio)
+		)`,
 		`CREATE TABLE IF NOT EXISTS usuario_emisor (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL DEFAULT 0,
@@ -193,24 +224,28 @@ func (r *Repository) GuardarFactura(f *domain.Factura) error {
 			`UPDATE facturas SET comercio = ?, rfc_receptor = ?, nombre_receptor = ?, monto = ?, fecha = ?, estado = ?,
 				link_drive_xml = ?, link_drive_pdf = ?, link_drive_foto = ?, fecha_creacion = ?, fecha_actualiza = ?,
 				reintentos = ?, requiere_correo = ?, correo_comercio = ?, notas = ?, forma_pago = ?, metodo_pago = ?,
-				uso_cfdi = ?, estatus_sat = ?, uuid = ?, rfc_emisor_id = ?
+				uso_cfdi = ?, estatus_sat = ?, uuid = ?, rfc_emisor_id = ?,
+				folio_ticket = ?, codigo_facturacion = ?, sucursal = ?, rfc_comercio = ?
 			 WHERE id = ? AND tenant_id = ?`,
 			f.Comercio, f.RFCReceptor, f.NombreReceptor, f.Monto, f.Fecha.Format("2006-01-02"), f.Estado,
 			f.LinkDriveXML, f.LinkDrivePDF, f.LinkDriveFoto, f.FechaCreacion.Format("2006-01-02"), f.FechaActualiza.Format("2006-01-02"),
 			f.Reintentos, boolToInt(f.RequiereCorreo), f.CorreoComercio, f.Notas, f.FormaPago, f.MetodoPago,
-			f.UsoCFDI, f.EstatusSAT, f.UUID, f.RFCEmisorID, f.ID, f.TenantID,
+			f.UsoCFDI, f.EstatusSAT, f.UUID, f.RFCEmisorID,
+			f.FolioTicket, f.CodigoFacturacion, f.Sucursal, f.RFCComercio, f.ID, f.TenantID,
 		)
 		return err
 	}
 	result, err := r.db.Exec(
 		`INSERT INTO facturas (tenant_id, comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml,
 			link_drive_pdf, link_drive_foto, fecha_creacion, fecha_actualiza, reintentos, requiere_correo, correo_comercio,
-			notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id,
+			folio_ticket, codigo_facturacion, sucursal, rfc_comercio)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.TenantID, f.Comercio, f.RFCReceptor, f.NombreReceptor, f.Monto, f.Fecha.Format("2006-01-02"), f.Estado,
 		f.LinkDriveXML, f.LinkDrivePDF, f.LinkDriveFoto, f.FechaCreacion.Format("2006-01-02"), f.FechaActualiza.Format("2006-01-02"),
 		f.Reintentos, boolToInt(f.RequiereCorreo), f.CorreoComercio, f.Notas, f.FormaPago, f.MetodoPago,
 		f.UsoCFDI, f.EstatusSAT, f.UUID, f.RFCEmisorID,
+		f.FolioTicket, f.CodigoFacturacion, f.Sucursal, f.RFCComercio,
 	)
 	if err != nil {
 		return err
@@ -224,7 +259,8 @@ func (r *Repository) ObtenerFacturaPorID(id int64, tenantID int64) (*domain.Fact
 	row := r.db.QueryRow(
 		`SELECT id, tenant_id, comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml,
 			link_drive_pdf, link_drive_foto, fecha_creacion, fecha_actualiza, reintentos, requiere_correo,
-			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id
+			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id,
+			folio_ticket, codigo_facturacion, sucursal, rfc_comercio
 		 FROM facturas WHERE id = ? AND tenant_id = ?`, id, tenantID)
 	return escanearFactura(row)
 }
@@ -233,7 +269,8 @@ func (r *Repository) ListarFacturasPorEstado(estado domain.EstadoFactura, tenant
 	rows, err := r.db.Query(
 		`SELECT id, tenant_id, comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml,
 			link_drive_pdf, link_drive_foto, fecha_creacion, fecha_actualiza, reintentos, requiere_correo,
-			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id
+			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id,
+			folio_ticket, codigo_facturacion, sucursal, rfc_comercio
 		 FROM facturas WHERE estado = ? AND tenant_id = ? ORDER BY fecha_creacion DESC`, string(estado), tenantID)
 	if err != nil {
 		return nil, err
@@ -256,7 +293,8 @@ func (r *Repository) ListarNuevasDelDia(fecha time.Time, tenantID int64) ([]*dom
 	rows, err := r.db.Query(
 		`SELECT id, tenant_id, comercio, rfc_receptor, nombre_receptor, monto, fecha, estado, link_drive_xml,
 			link_drive_pdf, link_drive_foto, fecha_creacion, fecha_actualiza, reintentos, requiere_correo,
-			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id
+			correo_comercio, notas, forma_pago, metodo_pago, uso_cfdi, estatus_sat, uuid, rfc_emisor_id,
+			folio_ticket, codigo_facturacion, sucursal, rfc_comercio
 		 FROM facturas WHERE fecha_creacion = ? AND tenant_id = ? ORDER BY fecha_creacion DESC`, fechaStr, tenantID)
 	if err != nil {
 		return nil, err
@@ -801,6 +839,7 @@ func escanearFactura(s scanner) (*domain.Factura, error) {
 		&f.Estado, &f.LinkDriveXML, &f.LinkDrivePDF, &f.LinkDriveFoto, &fechaCreacion, &fechaActualiza,
 		&reintentos, &requiereCorreo, &f.CorreoComercio, &f.Notas, &f.FormaPago, &f.MetodoPago,
 		&f.UsoCFDI, &f.EstatusSAT, &f.UUID, &rfcEmisorID,
+		&f.FolioTicket, &f.CodigoFacturacion, &f.Sucursal, &f.RFCComercio,
 	)
 	if err != nil {
 		return nil, err
@@ -973,4 +1012,127 @@ func parsearFecha(val interface{}) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// columnasAgregadas son columnas que se añadieron después de crear el esquema original. En una
+// base existente CREATE TABLE IF NOT EXISTS no las agrega, así que migrarColumnas las crea si
+// faltan (con DEFAULT para que las filas existentes sigan leyéndose).
+var columnasAgregadas = []struct{ tabla, columna, definicion string }{
+	{"usuario_emisor", "rfc_principal_id", "INTEGER DEFAULT 0"},
+	{"facturas", "rfc_emisor_id", "INTEGER DEFAULT 0"},
+	{"facturas", "folio_ticket", "TEXT DEFAULT ''"},
+	{"facturas", "codigo_facturacion", "TEXT DEFAULT ''"},
+	{"facturas", "sucursal", "TEXT DEFAULT ''"},
+	{"facturas", "rfc_comercio", "TEXT DEFAULT ''"},
+}
+
+func migrarColumnas(db *sql.DB) error {
+	for _, c := range columnasAgregadas {
+		var tabla int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, c.tabla).Scan(&tabla); err != nil {
+			return err
+		}
+		if tabla == 0 {
+			continue // base nueva: crearTablas la crea completa
+		}
+		var existe int
+		err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.tabla, c.columna).Scan(&existe)
+		if err != nil {
+			return err
+		}
+		if existe > 0 {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE " + c.tabla + " ADD COLUMN " + c.columna + " " + c.definicion); err != nil {
+			return fmt.Errorf("migrando %s.%s: %w", c.tabla, c.columna, err)
+		}
+		log.Printf("Migración: columna %s.%s agregada", c.tabla, c.columna)
+	}
+	return nil
+}
+
+// ActualizarPortalComercio cambia el portal de facturación de un comercio del catálogo.
+func (r *Repository) ActualizarPortalComercio(id int64, tenantID int64, portalURL string) error {
+	_, err := r.db.Exec(`UPDATE comercios SET portal_url = ? WHERE id = ? AND tenant_id = ?`, portalURL, id, tenantID)
+	return err
+}
+
+// --- Recetas de portal ---
+
+func (r *Repository) GuardarReceta(rec *domain.RecetaPortal) error {
+	pasos, err := json.Marshal(rec.Pasos)
+	if err != nil {
+		return err
+	}
+	rec.Actualizada = time.Now()
+	_, err = r.db.Exec(
+		`INSERT INTO receta_portal (dominio, nombre, pasos, origen, estado, exitos, fallas, actualizada)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(dominio) DO UPDATE SET nombre = excluded.nombre, pasos = excluded.pasos, origen = excluded.origen,
+			estado = excluded.estado, exitos = excluded.exitos, fallas = excluded.fallas, actualizada = excluded.actualizada`,
+		rec.Dominio, rec.Nombre, string(pasos), rec.Origen, string(rec.Estado), rec.Exitos, rec.Fallas,
+		rec.Actualizada.Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	return r.db.QueryRow(`SELECT id FROM receta_portal WHERE dominio = ?`, rec.Dominio).Scan(&rec.ID)
+}
+
+func escanearReceta(s scanner) (*domain.RecetaPortal, error) {
+	var rec domain.RecetaPortal
+	var pasos, estado, actualizada string
+	if err := s.Scan(&rec.ID, &rec.Dominio, &rec.Nombre, &pasos, &rec.Origen, &estado, &rec.Exitos, &rec.Fallas, &actualizada); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(pasos), &rec.Pasos); err != nil {
+		return nil, fmt.Errorf("receta %s con pasos inválidos: %w", rec.Dominio, err)
+	}
+	rec.Estado = domain.EstadoReceta(estado)
+	rec.Actualizada, _ = time.Parse(time.RFC3339, actualizada)
+	return &rec, nil
+}
+
+const columnasReceta = `id, dominio, nombre, pasos, origen, estado, exitos, fallas, actualizada`
+
+func (r *Repository) ObtenerRecetaPorDominio(dominio string) (*domain.RecetaPortal, error) {
+	rec, err := escanearReceta(r.db.QueryRow(`SELECT `+columnasReceta+` FROM receta_portal WHERE dominio = ?`, dominio))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return rec, err
+}
+
+func (r *Repository) ListarRecetas() ([]*domain.RecetaPortal, error) {
+	rows, err := r.db.Query(`SELECT ` + columnasReceta + ` FROM receta_portal ORDER BY dominio`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var lista []*domain.RecetaPortal
+	for rows.Next() {
+		rec, err := escanearReceta(rows)
+		if err != nil {
+			return nil, err
+		}
+		lista = append(lista, rec)
+	}
+	return lista, rows.Err()
+}
+
+func (r *Repository) GuardarCredencialPortal(tenantID int64, dominio, usuario, contrasenaCifrada string) error {
+	_, err := r.db.Exec(
+		`INSERT INTO credencial_portal (tenant_id, dominio, usuario, contrasena_cifrada) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(tenant_id, dominio) DO UPDATE SET usuario = excluded.usuario, contrasena_cifrada = excluded.contrasena_cifrada`,
+		tenantID, dominio, usuario, contrasenaCifrada)
+	return err
+}
+
+func (r *Repository) ObtenerCredencialPortal(tenantID int64, dominio string) (string, string, error) {
+	var usuario, cifrada string
+	err := r.db.QueryRow(`SELECT usuario, contrasena_cifrada FROM credencial_portal WHERE tenant_id = ? AND dominio = ?`,
+		tenantID, dominio).Scan(&usuario, &cifrada)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return usuario, cifrada, err
 }

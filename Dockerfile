@@ -28,8 +28,10 @@ FROM alpine:3.19
 
 WORKDIR /app
 
-# Runtime de Chromium para Playwright headless
+# Runtime de Chromium para Playwright headless y Tesseract (OCR de tickets en español)
 RUN apk add --no-cache \
+    tesseract-ocr \
+    tesseract-ocr-data-spa \
     chromium \
     nss \
     freetype \

@@ -14,13 +14,13 @@ func TestValidarRFCMexicano(t *testing.T) {
 		{"ABC123456XYZ", true},
 		// Inválidos
 		{"", false},
-		{"ABCD123456", false},    // 12 chars: 4 letras + 6 dígitos, le faltan 3 alfanuméricos
-		{"ABC1234567890", false}, // 13 chars: 3 letras + 6 dígitos + 4 alfanuméricos (sobra 1)
-		{"ABCD123456XY", false},  // 12 chars: 4 letras + 6 dígitos + 2 alfanuméricos (le falta 1)
+		{"ABCD123456", false},      // 12 chars: 4 letras + 6 dígitos, le faltan 3 alfanuméricos
+		{"ABC1234567890", false},   // 13 chars: 3 letras + 6 dígitos + 4 alfanuméricos (sobra 1)
+		{"ABCD123456XY", false},    // 12 chars: 4 letras + 6 dígitos + 2 alfanuméricos (le falta 1)
 		{"lowercase123XYZ", false}, // 14 chars, largo incorrecto
-		{"ABCD123456XY!", false}, // carácter especial
-		{"ABCD123456789!", false}, // 14 chars con carácter especial
-		{"ABCD12345678", false},   // 12 chars pero 4 letras + 6 dígitos + 2 alfanuméricos
+		{"ABCD123456XY!", false},   // carácter especial
+		{"ABCD123456789!", false},  // 14 chars con carácter especial
+		{"ABCD12345678", false},    // 12 chars pero 4 letras + 6 dígitos + 2 alfanuméricos
 	}
 	for _, tt := range tests {
 		got := validarRFCMexicano(tt.rfc)

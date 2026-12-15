@@ -14,69 +14,59 @@ func TestValidarDatos(t *testing.T) {
 	}{
 		{
 			datos: map[string]interface{}{
-				"rfc_receptor":   "XEXX010101000",
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Juan Perez",
-				"monto":          100.50,
-				"fecha":          "2026-12-10",
-				"comercio":       "Walmart",
+				"monto":           100.50,
+				"fecha":           "2026-12-10",
+				"comercio":        "Walmart",
+			},
+			wantOk:   true,
+			wantFalt: nil,
+		},
+		{
+			// El receptor es el usuario: que el ticket no traiga su RFC es lo normal
+			datos: map[string]interface{}{
+				"monto":    100.50,
+				"fecha":    "2026-12-10",
+				"comercio": "Walmart",
 			},
 			wantOk:   true,
 			wantFalt: nil,
 		},
 		{
 			datos: map[string]interface{}{
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Juan Perez",
-				"monto":           100.50,
 				"fecha":           "2026-12-10",
 				"comercio":        "Walmart",
-			},
-			wantOk:   false,
-			wantFalt: []string{"RFC del receptor"},
-		},
-		{
-			datos: map[string]interface{}{
-				"rfc_receptor":  "XEXX010101000",
-				"monto":         100.50,
-				"fecha":         "2026-12-10",
-				"comercio":      "Walmart",
-			},
-			wantOk:   false,
-			wantFalt: []string{"Nombre del receptor"},
-		},
-		{
-			datos: map[string]interface{}{
-				"rfc_receptor":  "XEXX010101000",
-				"nombre_receptor": "Juan Perez",
-				"fecha":         "2026-12-10",
-				"comercio":      "Walmart",
 			},
 			wantOk:   false,
 			wantFalt: []string{"Monto"},
 		},
 		{
 			datos: map[string]interface{}{
-				"rfc_receptor":  "XEXX010101000",
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Juan Perez",
-				"monto":         100.50,
-				"comercio":      "Walmart",
+				"monto":           100.50,
+				"comercio":        "Walmart",
 			},
 			wantOk:   false,
 			wantFalt: []string{"Fecha"},
 		},
 		{
 			datos: map[string]interface{}{
-				"rfc_receptor":  "XEXX010101000",
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Juan Perez",
-				"monto":         100.50,
-				"fecha":         "2026-12-10",
+				"monto":           100.50,
+				"fecha":           "2026-12-10",
 			},
 			wantOk:   false,
 			wantFalt: []string{"Nombre del comercio"},
 		},
 		{
-			datos: map[string]interface{}{},
-			wantOk: false,
-			wantFalt: []string{"RFC del receptor", "Nombre del receptor", "Monto", "Fecha", "Nombre del comercio"},
+			datos:    map[string]interface{}{},
+			wantOk:   false,
+			wantFalt: []string{"nombre del comercio", "total", "fecha"},
 		},
 	}
 	for _, tt := range tests {

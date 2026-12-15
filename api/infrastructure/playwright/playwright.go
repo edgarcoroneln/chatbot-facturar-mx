@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 
 	"asistente-facturacion/internal/core/ports"
 
@@ -16,12 +17,20 @@ type Service struct {
 	playwright *playwright.Playwright
 	headless   bool
 	chromePath string
+	// grabacionSinVentana: solo pruebas; el modo «enséñame» normalmente abre una ventana visible
+	grabacionSinVentana bool
+}
+
+// esEscritorio indica si el bot corre en un equipo con pantalla (macOS/Windows), donde el modo
+// «enséñame» puede abrir una ventana.
+func esEscritorio() bool {
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 }
 
 // NewService crea una instancia del servicio de navegación con Playwright
 func NewService(headless bool, chromePath string) *Service {
 	return &Service{
-		headless:  headless,
+		headless:   headless,
 		chromePath: chromePath,
 	}
 }
@@ -49,9 +58,9 @@ func (s *Service) Iniciar() error {
 			"--disable-dev-shm-usage",
 			"--disable-accelerated-2d-canvas",
 			"--no-first-run",
-			"--no-zygote",
-			"--single-process",
 			"--disable-gpu",
+			// Sin "--single-process" ni "--no-zygote": con ellos Chromium corre en un solo proceso
+			// y al cerrar la primera página se cae todo el navegador ("target closed").
 		},
 	}
 
@@ -79,6 +88,25 @@ func (s *Service) Cerrar() error {
 	return nil
 }
 
+// nuevaPagina abre una pestaña; si el navegador se cerró o se cayó, lo vuelve a lanzar una vez.
+func (s *Service) nuevaPagina() (playwright.Page, error) {
+	if s.browser != nil && s.browser.IsConnected() {
+		if p, err := s.browser.NewPage(); err == nil {
+			return p, nil
+		} else {
+			log.Printf("No se pudo abrir pestaña (%v); relanzando Chromium", err)
+		}
+	} else {
+		log.Printf("Chromium no está conectado; relanzando")
+	}
+	s.Cerrar()
+	s.browser, s.playwright = nil, nil
+	if err := s.Iniciar(); err != nil {
+		return nil, err
+	}
+	return s.browser.NewPage()
+}
+
 // NavegarPortal navega el portal del comercio, llena el formulario y descarga XML/PDF
 func (s *Service) NavegarPortal(url string, campos map[string]string) (xml []byte, pdf []byte, err error) {
 	if s.browser == nil {
@@ -88,7 +116,7 @@ func (s *Service) NavegarPortal(url string, campos map[string]string) (xml []byt
 		defer s.Cerrar()
 	}
 
-	pagina, err := s.browser.NewPage()
+	pagina, err := s.nuevaPagina()
 	if err != nil {
 		return nil, nil, fmt.Errorf("no se pudo crear página: %v", err)
 	}

@@ -21,11 +21,11 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 		t.Run("HU03/valido_"+string(rune('A'+i%26)), func(st *testing.T) {
 			s := &FacturacionService{}
 			datos := map[string]interface{}{
-				"rfc_receptor":   "XEXX010101000",
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Cliente",
-				"monto":          float64(i),
-				"fecha":          "2026-12-10",
-				"comercio":       "Tienda",
+				"monto":           float64(i + 1),
+				"fecha":           "2026-12-10",
+				"comercio":        "Tienda",
 			}
 			ok, _ := s.validarDatos(datos)
 			if !ok {
@@ -40,14 +40,14 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 		t.Run("HU03/invalido_"+string(rune('A'+i%26)), func(st *testing.T) {
 			s := &FacturacionService{}
 			datos := map[string]interface{}{
+				"rfc_receptor":    "XEXX010101000",
 				"nombre_receptor": "Cliente",
 				"monto":           100.0,
 				"fecha":           "2026-12-10",
-				"comercio":        "Tienda",
 			}
 			ok, _ := s.validarDatos(datos)
 			if ok {
-				st.Fatal("debería ser inválido (falta RFC)")
+				st.Fatal("debería ser inválido (falta el comercio del ticket)")
 			}
 		})
 		totalSubtests++
@@ -142,7 +142,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			mockPlaywright := NewMockPlaywrightService()
 			mockPlaywright.SetResultado(nil, nil, errors.New("fallo"))
 
-			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+			svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			err := svc.ProcesarTicket(12345, []byte("ticket"))
@@ -162,11 +162,11 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 		t.Run("HU15/factura_"+string(rune('A'+i%26)), func(st *testing.T) {
 			mockRepo := NewMockFacturaRepository()
 			f := &domain.Factura{
-				Comercio:       "Comercio",
-				RFCReceptor:    "XEXX010101000",
-				Monto:          float64(i),
-				Estado:         domain.EstadoPendiente,
-				Fecha:          time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+				Comercio:    "Comercio",
+				RFCReceptor: "XEXX010101000",
+				Monto:       float64(i),
+				Estado:      domain.EstadoPendiente,
+				Fecha:       time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
 			}
 			if err := mockRepo.GuardarFactura(f); err != nil {
 				st.Fatalf("error guardando: %v", err)
@@ -213,9 +213,9 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 		t.Run("HU15/usuario_"+string(rune('A'+i%26)), func(st *testing.T) {
 			mockRepo := NewMockUsuarioEmisorRepository()
 			u := &domain.UsuarioEmisor{
-				RFC:           "XEXX010101000",
-				Nombre:        "Usuario",
-				Configurado:   true,
+				RFC:         "XEXX010101000",
+				Nombre:      "Usuario",
+				Configurado: true,
 			}
 			if err := mockRepo.GuardarUsuarioEmisor(u); err != nil {
 				st.Fatalf("error guardando: %v", err)
@@ -256,7 +256,7 @@ func TestSubtests_Massive_All_HUs(t *testing.T) {
 			mockPlaywright := NewMockPlaywrightService()
 			mockLlm := NewMockLLMService()
 
-			svc := NewFacturacionService(0,mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
+			svc := NewFacturacionService(0, mockRepo, mockComercioRepo, mockUsuarioRepo, nil,
 				mockTelegram, mockDrive, mockSheets, mockSmtp, mockPlaywright, mockLlm, nil)
 
 			fecha := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)

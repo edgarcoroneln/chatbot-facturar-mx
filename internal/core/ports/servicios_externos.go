@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"errors"
 )
 
 // TelegramService define el contrato para enviar/recibir por Telegram
@@ -46,6 +47,21 @@ type PlaywrightService interface {
 type ExtractorTextoPDF interface {
 	ExtraerTexto(pdf []byte) (string, error)
 }
+
+// OCRService lee el texto impreso en la foto de un ticket (un renglón por línea).
+type OCRService interface {
+	ExtraerTexto(imagen []byte) (string, error)
+}
+
+// DirectorioEstaciones encuentra el portal de facturación de una gasolinera por su permiso de
+// la CRE (cada estación de una red como G500 tiene su propio portal).
+type DirectorioEstaciones interface {
+	PortalPorPermisoCRE(permiso string) (string, error)
+}
+
+// ErrLectorNoDisponible indica que el modelo de IA no pudo procesar la imagen (falla del modelo,
+// no de la foto): conviene reintentar, no pedir otra foto.
+var ErrLectorNoDisponible = errors.New("el lector de tickets no está disponible")
 
 // LLMService define el contrato para el modelo de lenguaje (múltiple, paramétrico)
 type LLMService interface {

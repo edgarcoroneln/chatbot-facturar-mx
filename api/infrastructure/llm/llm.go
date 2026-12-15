@@ -43,51 +43,48 @@ func (s *Service) ExtraerDatosTicket(imagen []byte) (map[string]interface{}, err
 	imagenBase64 := base64.StdEncoding.EncodeToString(imagen)
 
 	prompt := `
-Eres un asistente experto en facturación CFDI (México). Analiza la siguiente imagen de un ticket o factura y extrae estos campos en formato JSON:
+Eres un asistente experto en facturación CFDI (México). La imagen es un ticket de compra.
+La factura se pide en el portal del comercio que emitió el ticket, siguiendo las instrucciones
+impresas en él. Extrae SOLO lo que aparece impreso en el ticket. NO inventes datos: si algo no
+aparece, deja el texto vacío "" (no escribas "VACIO", "N/A" ni nada parecido).
 
+Los datos del cliente (su RFC, nombre o régimen) NO vienen en el ticket: no los busques.
+
+Responde SOLO con este JSON válido, sin texto adicional:
 {
-  "comercio": "nombre del comercio",
-  "rfc_receptor": "RFC del cliente o vacío",
-  "nombre_receptor": "nombre del cliente o vacío",
-  "monto": 0.0,
-  "fecha": "YYYY-MM-DD",
-  "productos": ["lista de productos"],
-  "requiere_correo": false,
-  "correo_comercio": "correo del comercio si aparece en el ticket"
+  "comercio": "nombre comercial del negocio",
+  "rfc_comercio": "RFC del negocio que emite el ticket, si aparece",
+  "portal_facturacion": "dirección web impresa para facturar (p. ej. facturacion.tienda.com)",
+  "instrucciones_facturacion": "pasos o leyenda para facturar impresos en el ticket",
+  "folio": "folio, número de ticket o de transacción",
+  "codigo_facturacion": "código, ID web o referencia para facturar, si aparece",
+  "sucursal": "número o nombre de tienda/estación",
+  "fecha": "fecha de la compra en formato YYYY-MM-DD",
+  "total": 0.0,
+  "forma_pago": "efectivo, tarjeta de crédito, tarjeta de débito, transferencia...",
+  "correo_comercio": "correo para solicitar factura, si aparece"
 }
-
-Responde SOLO con el JSON válido, sin texto adicional.
 `
 
-	respuesta, err := s.ollamaClient.GenerarConImagen("llava:7b", "", prompt, "json", []string{imagenBase64})
-	if err != nil {
-		// Si Ollama no está disponible, retornar datos vacíos para que el usuario los capture manualmente
-		log.Printf("Ollama/llava no disponible para extracción: %v", err)
-		return map[string]interface{}{
-			"comercio":         "",
-			"rfc_receptor":     "",
-			"nombre_receptor":  "",
-			"monto":            0.0,
-			"fecha":            "",
-			"productos":        []interface{}{},
-			"requiere_correo":  false,
-			"correo_comercio":  "",
-			"error_llm":        err.Error(),
-		}, nil
-	}
-
-	datos, err := parsearRespuestaLLM(respuesta)
-	if err != nil {
-		// Si no se puede parsear el JSON, intentar limpiar bloques de markdown
-		datosLimpios := limpiarJSON(respuesta)
-		datos, err2 := parsearRespuestaLLM(datosLimpios)
-		if err2 != nil {
-			return nil, fmt.Errorf("error parseando respuesta LLM: %v", err)
+	// 1er intento con formato JSON forzado; si el modelo se cicla o no regresa JSON válido, un
+	// 2o intento sin forzar el formato (extrayendo el objeto JSON de la respuesta).
+	var ultimoErr error
+	for intento, formato := range []string{"json", ""} {
+		respuesta, err := s.ollamaClient.GenerarConImagen("llava:7b", "", prompt, formato, []string{imagenBase64})
+		if err != nil {
+			log.Printf("llava falló (intento %d): %v", intento+1, err)
+			ultimoErr = err
+			continue
+		}
+		datos, err := parsearRespuestaLLM(extraerObjetoJSON(respuesta))
+		if err != nil {
+			log.Printf("llava no regresó JSON válido (intento %d): %v", intento+1, err)
+			ultimoErr = err
+			continue
 		}
 		return datos, nil
 	}
-
-	return datos, nil
+	return nil, fmt.Errorf("%w: %v", ports.ErrLectorNoDisponible, ultimoErr)
 }
 
 // ExtraerDatosCartaSituacion extrae datos fiscales de la carta del SAT
@@ -99,11 +96,11 @@ func (s *Service) ExtraerDatosCartaSituacion(pdf []byte) (map[string]interface{}
 	// Por ahora, retornamos estructura vacía para que el usuario capture manualmente.
 
 	datos := map[string]interface{}{
-		"rfc":             "",
-		"nombre":          "",
-		"regimen_fiscal":  "",
-		"codigo_postal":   "",
-		"fecha_alta":      "",
+		"rfc":            "",
+		"nombre":         "",
+		"regimen_fiscal": "",
+		"codigo_postal":  "",
+		"fecha_alta":     "",
 	}
 
 	return datos, nil
@@ -118,9 +115,9 @@ func (s *Service) ClasificarTicket(imagen []byte) (map[string]interface{}, error
 	respuesta, err := s.ollamaClient.Generar(s.primarioModel, "", prompt, "json")
 	if err != nil {
 		return map[string]interface{}{
-			"tipo":       "otro",
-			"confianza":  0.0,
-			"error_llm":  err.Error(),
+			"tipo":      "otro",
+			"confianza": 0.0,
+			"error_llm": err.Error(),
 		}, nil
 	}
 
@@ -141,6 +138,17 @@ func parsearRespuestaLLM(respuesta string) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("error parseando respuesta LLM: %v", err)
 	}
 	return datos, nil
+}
+
+// extraerObjetoJSON toma el primer objeto {...} de la respuesta (el modelo a veces agrega texto o
+// bloques de markdown alrededor).
+func extraerObjetoJSON(texto string) string {
+	texto = limpiarJSON(texto)
+	ini, fin := strings.Index(texto, "{"), strings.LastIndex(texto, "}")
+	if ini >= 0 && fin > ini {
+		return texto[ini : fin+1]
+	}
+	return texto
 }
 
 // limpiarJSON elimina posibles bloques de markdown del JSON

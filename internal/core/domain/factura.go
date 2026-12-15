@@ -28,4 +28,10 @@ type Factura struct {
 	EstatusSAT     string // estatus consultado en el SAT (HU-29)
 	UUID           string // UUID del CFDI (HU-35)
 	RFCEmisorID    int64  // ID del RFCEmisor usado para esta factura (HU-38)
+
+	// Datos impresos en el ticket que el portal del comercio pide para localizar la compra
+	FolioTicket       string
+	CodigoFacturacion string
+	Sucursal          string
+	RFCComercio       string
 }

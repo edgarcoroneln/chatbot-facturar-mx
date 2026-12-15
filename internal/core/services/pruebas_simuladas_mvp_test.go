@@ -39,16 +39,16 @@ func nuevoServicioMVP(t *testing.T) (*FacturacionService, *MockFacturaRepository
 func usuarioConfigurado(t *testing.T, repo *MockUsuarioEmisorRepository, chatID int64) {
 	t.Helper()
 	repo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{
-		TenantID:     0,
-		ChatID:       chatID,
-		RFC:          "XEXX010101000",
-		Nombre:       "Juan Perez",
-		RegimenFiscal: "601",
-		CodigoPostal: "06500",
-		Correo:       "juan@email.com",
-		Configurado:  true,
-		Plan:         "gratis",
-		CuotaRestante: 3,
+		TenantID:                 0,
+		ChatID:                   chatID,
+		RFC:                      "XEXX010101000",
+		Nombre:                   "Juan Perez",
+		RegimenFiscal:            "601",
+		CodigoPostal:             "06500",
+		Correo:                   "juan@email.com",
+		Configurado:              true,
+		Plan:                     "gratis",
+		CuotaRestante:            3,
 		ConsentimientoPrivacidad: true,
 	})
 }
@@ -90,16 +90,16 @@ func TestSimulado_Onboarding_ConfigurarUsuarioValido(t *testing.T) {
 	_, _, _, mockUsuarioRepo, _, _, _, _, _, _ := nuevoServicioMVP(t)
 
 	err := mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{
-		TenantID:          1,
-		ChatID:            12345,
-		RFC:               "XEXX010101000",
-		Nombre:            "Juan Perez",
-		RegimenFiscal:     "601",
-		CodigoPostal:      "06500",
-		Correo:            "juan@email.com",
-		Configurado:       true,
-		Plan:              "gratis",
-		CuotaRestante:     3,
+		TenantID:                 1,
+		ChatID:                   12345,
+		RFC:                      "XEXX010101000",
+		Nombre:                   "Juan Perez",
+		RegimenFiscal:            "601",
+		CodigoPostal:             "06500",
+		Correo:                   "juan@email.com",
+		Configurado:              true,
+		Plan:                     "gratis",
+		CuotaRestante:            3,
 		ConsentimientoPrivacidad: true,
 	})
 	if err != nil {
@@ -180,9 +180,9 @@ func TestSimulado_Multiusuario_ChatID_Autorizado(t *testing.T) {
 func TestSimulado_Onboarding_AceptarPrivacidad(t *testing.T) {
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
 	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{
-		TenantID:     1,
-		ChatID:       12345,
-		Configurado:  true,
+		TenantID:                 1,
+		ChatID:                   12345,
+		Configurado:              true,
 		ConsentimientoPrivacidad: false,
 	})
 
@@ -271,11 +271,11 @@ func TestSimulado_Facturacion_Duplicado(t *testing.T) {
 
 	// Guardar una factura completada previa
 	facturaExistente := &domain.Factura{
-		TenantID:    0,
-		Comercio:    "Walmart",
-		Monto:       150.75,
-		Estado:      domain.EstadoCompletada,
-		Fecha:       time.Now(),
+		TenantID: 0,
+		Comercio: "Walmart",
+		Monto:    150.75,
+		Estado:   domain.EstadoCompletada,
+		Fecha:    time.Now(),
 	}
 	svc.facturaRepo.GuardarFactura(facturaExistente)
 
@@ -348,9 +348,9 @@ func TestSimulado_CalidadFiscal_EstatusSAT(t *testing.T) {
 func TestSimulado_CalidadFiscal_FormaPago(t *testing.T) {
 	// Verificar que Factura tiene los campos de forma de pago
 	f := &domain.Factura{
-		FormaPago: "tarjeta",
+		FormaPago:  "tarjeta",
 		MetodoPago: "PUE",
-		UsoCFDI:   "G01",
+		UsoCFDI:    "G01",
 	}
 	if f.FormaPago != "tarjeta" || f.MetodoPago != "PUE" || f.UsoCFDI != "G01" {
 		t.Fatal("campos de forma de pago no guardados correctamente")
@@ -407,10 +407,10 @@ func TestSimulado_Seguridad_ContrasenaNoEnLogs(t *testing.T) {
 func TestSimulado_Seguridad_DerechoAlOlvido(t *testing.T) {
 	mockUsuarioRepo := NewMockUsuarioEmisorRepository()
 	mockUsuarioRepo.GuardarUsuarioEmisor(&domain.UsuarioEmisor{
-		TenantID:     1,
-		ChatID:       12345,
-		RFC:          "XEXX010101000",
-		Configurado:  true,
+		TenantID:    1,
+		ChatID:      12345,
+		RFC:         "XEXX010101000",
+		Configurado: true,
 	})
 
 	svc := &OnboardingService{usuarioRepo: mockUsuarioRepo, tenantID: 1}
@@ -443,7 +443,7 @@ func TestSimulado_TasaExito_DominioValido(t *testing.T) {
 
 func TestSimulado_TasaExito_PlazoFacturacion(t *testing.T) {
 	c := &domain.Comercio{
-		Nombre:             "Walmart",
+		Nombre:               "Walmart",
 		PlazoFacturacionDias: 7,
 	}
 	if c.PlazoFacturacionDias != 7 {
@@ -454,7 +454,7 @@ func TestSimulado_TasaExito_PlazoFacturacion(t *testing.T) {
 
 func TestSimulado_TasaExito_MetricaExito(t *testing.T) {
 	c := &domain.Comercio{
-		Nombre:   "OXXO",
+		Nombre:    "OXXO",
 		TasaExito: 0.92,
 	}
 	if c.TasaExito < 0.85 {
@@ -509,11 +509,11 @@ func TestSimulado_Captcha_ContinuarFacturacionConCaptcha(t *testing.T) {
 	svc, _, _, mockUsuarioRepo, _, _, _, _, _, mockPlaywright := nuevoServicioMVP(t)
 	usuarioConfigurado(t, mockUsuarioRepo, 12345)
 	svc.usuarioEmisor = &domain.UsuarioEmisor{
-		TenantID:     0,
-		ChatID:       12345,
-		RFC:          "XEXX010101000",
-		Nombre:       "Juan Perez",
-		Configurado:  true,
+		TenantID:    0,
+		ChatID:      12345,
+		RFC:         "XEXX010101000",
+		Nombre:      "Juan Perez",
+		Configurado: true,
 	}
 
 	// Configurar comercio y factura pendientes de CAPTCHA manualmente
@@ -785,7 +785,6 @@ func TestSimulado_MultiRFC_EliminarRFCNoPrincipal(t *testing.T) {
 
 // ---------- CICLO 7: UAT SIMULADO ----------
 
-
 func TestSimulado_UAT_FlujoCompleto(t *testing.T) {
 	svc, _, _, mockUsuarioRepo, _, mockDrive, mockSheets, mockLlm, _, mockPlaywright := nuevoServicioMVP(t)
 	usuarioConfigurado(t, mockUsuarioRepo, 12345)
@@ -828,11 +827,11 @@ func TestSimulado_UAT_ReporteDiario(t *testing.T) {
 	// Crear factura del día de hoy
 	hoy := time.Now()
 	f := &domain.Factura{
-		TenantID:    0,
-		Comercio:    "Walmart",
-		Monto:       100.00,
-		Estado:      domain.EstadoCompletada,
-		Fecha:       hoy,
+		TenantID:      0,
+		Comercio:      "Walmart",
+		Monto:         100.00,
+		Estado:        domain.EstadoCompletada,
+		Fecha:         hoy,
 		FechaCreacion: hoy,
 	}
 	svc.facturaRepo.GuardarFactura(f)
@@ -1029,9 +1028,9 @@ func TestSimulado_HU34_GuardarCanarioDiario(t *testing.T) {
 	// Necesitamos un comercio registrado para el canario
 	// Crear un comercio directamente en el repositorio
 	comercio := &domain.Comercio{
-		TenantID:    0,
-		Nombre:      "Walmart",
-		PortalURL:   "https://walmart.com.mx/facturar",
+		TenantID:           0,
+		Nombre:             "Walmart",
+		PortalURL:          "https://walmart.com.mx/facturar",
 		RequiereCredencial: false,
 	}
 	// Usar directamente el repositorio para no depender de validaciones
@@ -1057,9 +1056,9 @@ func TestSimulado_HU34_ListarCanariosDiarios(t *testing.T) {
 	usuarioConfigurado(t, mockUsuarioRepo, 12345)
 
 	comercio := &domain.Comercio{
-		TenantID:    0,
-		Nombre:      "OXXO",
-		PortalURL:   "https://oxxo.com.mx/facturar",
+		TenantID:           0,
+		Nombre:             "OXXO",
+		PortalURL:          "https://oxxo.com.mx/facturar",
 		RequiereCredencial: false,
 	}
 	svc.comercioRepo.GuardarComercio(comercio)
@@ -1088,9 +1087,9 @@ func TestSimulado_HU34_ContarCanariosFallidos(t *testing.T) {
 	usuarioConfigurado(t, mockUsuarioRepo, 12345)
 
 	comercio := &domain.Comercio{
-		TenantID:    0,
-		Nombre:      "Tienda Prueba",
-		PortalURL:   "https://tienda.com.mx/facturar",
+		TenantID:           0,
+		Nombre:             "Tienda Prueba",
+		PortalURL:          "https://tienda.com.mx/facturar",
 		RequiereCredencial: false,
 	}
 	svc.comercioRepo.GuardarComercio(comercio)
@@ -1099,15 +1098,15 @@ func TestSimulado_HU34_ContarCanariosFallidos(t *testing.T) {
 
 	// Crear un canario fallido directamente en el repositorio
 	canarioFallido := &domain.CanarioDiario{
-		TenantID:               0,
-		Comercio:               "Tienda Prueba",
-		PortalURL:              "https://tienda.com.mx/facturar",
-		Fecha:                  hoy,
-		Exitoso:                false,
-		ErrorMensaje:           "Timeout",
+		TenantID:                0,
+		Comercio:                "Tienda Prueba",
+		PortalURL:               "https://tienda.com.mx/facturar",
+		Fecha:                   hoy,
+		Exitoso:                 false,
+		ErrorMensaje:            "Timeout",
 		TiempoEjecucionSegundos: 30.0,
-		DetectoCAPTCHA:         false,
-		CreadoEn:               hoy,
+		DetectoCAPTCHA:          false,
+		CreadoEn:                hoy,
 	}
 	svc.facturaRepo.GuardarCanarioDiario(canarioFallido)
 

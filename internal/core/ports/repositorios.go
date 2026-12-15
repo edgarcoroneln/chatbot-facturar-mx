@@ -43,6 +43,7 @@ type ComercioRepository interface {
 	ObtenerComercioPorNombre(nombre string, tenantID int64) (*domain.Comercio, error)
 	ListarComercios(tenantID int64) ([]*domain.Comercio, error)
 	ObtenerComercioPorPortal(portalURL string, tenantID int64) (*domain.Comercio, error)
+	ActualizarPortalComercio(id int64, tenantID int64, portalURL string) error
 }
 
 // UsuarioEmisorRepository define el contrato para datos fiscales del usuario
