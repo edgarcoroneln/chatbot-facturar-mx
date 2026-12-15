@@ -557,6 +557,84 @@
 
 ### MVP Comercial — Bloque 3: Tasa de éxito
 
+### HU-26 — CAPTCHA con intervención humana
+
+**Como** agente de facturación  
+**Quiero** enviar el CAPTCHA al usuario por Telegram para que lo resuelva manualmente  
+**Para** no violar los Términos de Servicio de los portales ni usar servicios automáticos de resolución de CAPTCHA
+
+### Criterios de aceptación
+- [ ] Cuando Playwright detecta un CAPTCHA, envía una captura de pantalla por Telegram al usuario
+- [ ] El usuario responde con el texto del CAPTCHA o resuelve la imagen
+- [ ] Nunca se usan servicios de terceros para resolver CAPTCHAs automáticamente
+- [ ] Respaldar con un "enlace con datos precargados" como alternativa al CAPTCHA
+- Prioridad: Alta | Story points: M | Fase: MVP comercial
+
+### HU-27 — Plazo de facturación por comercio y alertas de vencimiento
+
+**Como** usuario  
+**Quiero** saber cuánto tiempo tengo para facturar cada ticket y recibir alertas antes de que venza  
+**Para** no perder el derecho a la factura (plazos varían por comercio: 7 días Walmart, fin de mes, etc.)
+
+### Criterios de aceptación
+- [ ] El catálogo de comercios almacena el plazo de facturación por comercio
+- [ ] Al recibir un ticket, calcular la fecha límite de facturación
+- [ ] Enviar alerta por Telegram cuando falten 3 días y 1 día para el vencimiento
+- [ ] Alerta el día del vencimiento
+- Prioridad: Alta | Story points: S–M | Fase: MVP comercial
+
+### HU-28 — Reintento diferido "ticket aún no cargado" a 24 y 48 h
+
+**Como** agente de facturación  
+**Quiero** reintentar la facturación automáticamente a las 24 y 48 horas si el ticket aún no aparece en el portal  
+**Para** manejar el caso en que la venta tarda en reflejarse en el sistema del comercio
+
+### Criterios de aceptación
+- [ ] Si el portal indica que el ticket no está cargado, programar reintento a 24 h
+- [ ] Si falla nuevamente, programar reintento a 48 h
+- [ ] Cada reintento diferido se registra en SQLite
+- [ ] Extiende la HU-08 (reintentos automáticos inmediatos)
+- Prioridad: Media | Story points: S | Fase: MVP comercial
+
+### HU-32 — Lista blanca de dominios oficiales por comercio
+
+**Como** agente de facturación  
+**Quiero** tener una lista blanca de dominios oficiales por comercio en el catálogo  
+**Para** evitar sitios de phishing que imitan portales de facturación
+
+### Criterios de aceptación
+- [ ] El catálogo de comercios incluye el dominio oficial del portal (ej. `facturacion.walmart.com.mx`)
+- [ ] Antes de navegar, verificar que el dominio coincida con la lista blanca
+- [ ] Si el dominio no coincide, alertar al usuario y pedir confirmación manual
+- Prioridad: Media | Story points: S | Fase: MVP comercial
+
+### HU-33 — Cola de casos manuales y consola del operador (SLA 24 h)
+
+**Como** operador del sistema  
+**Quiero** tener una consola para ver los casos que el bot no resolvió y escalarlos a humano  
+**Para** ofrecer soporte con SLA de 24 h, como hacen todos los competidores
+
+### Criterios de aceptación
+- [ ] Cola de casos manuales: facturas en estado ESPERANDO_USUARIO o FALLIDA tras reintentos
+- [ ] Consola del operador (comandos por Telegram) para listar y gestionar casos
+- [ ] El operador puede tomar un caso, resolverlo y notificar al usuario
+- [ ] SLA de 24 h visible en la consola (alerta cuando un caso está por vencer)
+- [ ] Los casos vencidos se marcan como VENCIDO y requieren atención prioritaria
+- Prioridad: Alta | Story points: M | Fase: MVP comercial
+
+### HU-34 — Canarios diarios y métricas de éxito por comercio
+
+**Como** desarrollador del producto  
+**Quiero** ejecutar canarios diarios contra los portales de los comercios principales y medir la tasa de éxito  
+**Para** detectar cuando un portal cambia y romper la navegación automática
+
+### Criterios de aceptación
+- [ ] Canario diario: navegación de prueba contra cada portal del catálogo con datos de prueba
+- [ ] Métricas de éxito por comercio: porcentaje de facturación automática exitosa
+- [ ] Alertar si la tasa de éxito de un comercio cae por debajo de un umbral (ej. 80%)
+- [ ] Tablero interno simple para ver métricas por comercio
+- Prioridad: Alta | Story points: M | Fase: MVP comercial
+
 | HU | Título | Prioridad | Story Points | Fase |
 |----|--------|-----------|--------------|------|
 | HU-26 | CAPTCHA con intervención humana | Alta | M | MVP comercial |

@@ -874,7 +874,7 @@ func escanearRFCEmisor(s scanner) (*domain.RFCEmisor, error) {
 
 func escanearCasoManual(s scanner) (*domain.CasoManual, error) {
 	var c domain.CasoManual
-	var estado int
+	var estado string
 	var fechaVencimiento, fechaResolucion interface{}
 	var slaHoras int
 	err := s.Scan(

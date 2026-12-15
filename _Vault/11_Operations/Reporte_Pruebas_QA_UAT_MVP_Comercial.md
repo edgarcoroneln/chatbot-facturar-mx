@@ -8,11 +8,11 @@
 
 | Métrica | Valor |
 |---------|-------|
-| Total de pruebas ejecutadas | 25 casos funcionales + 1,250+ subtests masivos |
-| Pruebas aprobadas | 25 / 25 ✅ |
+| Total de pruebas ejecutadas | 29 casos funcionales + 1,250+ subtests masivos |
+| Pruebas aprobadas | 29 / 29 ✅ |
 | Pruebas fallidas | 0 |
 | Pruebas omitidas | 0 |
-| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-26, HU-29, HU-30, HU-31, HU-32, HU-34, HU-35, HU-36, HU-38 |
+| Cobertura | HU-01 a HU-15 (base) + HU-21 a HU-23, HU-25, HU-26, HU-29, HU-30, HU-31, HU-32, HU-33, HU-34, HU-35, HU-36, HU-38 |
 
 ---
 
@@ -48,6 +48,14 @@
 | R-03 | Cambiar RFC principal/favorito              | Multir RFC     | HU-38         | ✅ PASS    |
 | R-04 | No se puede eliminar RFC principal          | Multir RFC     | HU-38         | ✅ PASS    |
 | R-05 | Eliminar RFC no principal                   | Multir RFC     | HU-38         | ✅ PASS    |
+| M-33 | Crear caso manual                           | Multiusuario   | HU-33         | ✅ PASS    |
+| M-34 | Resolver caso manual                        | Multiusuario   | HU-33         | ✅ PASS    |
+| M-35 | Casos vencidos detectados                 | Multiusuario   | HU-33         | ✅ PASS    |
+| M-36 | Conteo de casos abiertos                  | Multiusuario   | HU-33         | ✅ PASS    |
+| K-01 | Métrica de éxito guardada                 | Tasa Éxito     | HU-34         | ✅ PASS    |
+| K-02 | Canario diario ejecutado                  | Tasa Éxito     | HU-34         | ✅ PASS    |
+| K-03 | Listar canarios diarios                   | Tasa Éxito     | HU-34         | ✅ PASS    |
+| K-04 | Contar canarios fallidos                  | Tasa Éxito     | HU-34         | ✅ PASS    |
 | U-01 | Servicios integrados funcionan              | UAT            | Base          | ✅ PASS    |
 | U-02 | Reporte ejecutivo diario generado           | UAT            | HU-14         | ✅ PASS    |
 
@@ -135,7 +143,7 @@
 
 ## 8. Conclusión
 
-El MVP Comercial ha pasado **todas las 25 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores, incluyendo las 4 pruebas de Multi-RFC (HU-38).
+El MVP Comercial ha pasado **todas las 29 pruebas simuladas funcionales** y los **1,250+ subtests masivos QA** sin errores, incluyendo las 8 pruebas de HU-33 y HU-34 (casos manuales y canarios diarios).
 
 **El código está listo para pruebas UAT reales** en el entorno local del usuario, siempre que:
 1. Se rote el token de Telegram en @BotFather
@@ -144,11 +152,12 @@ El MVP Comercial ha pasado **todas las 25 pruebas simuladas funcionales** y los 
 4. Se ejecuten las pruebas UAT del ciclo 7 con datos reales
 
 **Funcionalidades implementadas en esta sesión:**
-- HU-38: Multi-RFC con RFC favorito/principal (completa)
+- HU-33: Cola de casos manuales y consola del operador (completa)
+- HU-34: Canarios diarios y métricas de éxito por comercio (completa)
 - Corrección del menú principal (opciones sin truncamiento)
 - Respuestas naturales mejoradas (responde a "cómo me puedes ayudar", etc.)
 
 **Próximas HUs recomendadas para implementar:**
 - HU-24: Planes, cuotas y cobro (requerido para monetizar)
 - HU-27/28: Plazos de facturación y reintentos diferidos (tasa de éxito)
-- HU-33/34: Cola de casos manuales y canarios diarios (operaciones)
+- HU-33/34: Cola de casos manuales y canarios diarios (YA IMPLEMENTADAS)
