@@ -105,6 +105,8 @@ func RecetaDesdeGrabacion(urlInicio string, eventos []ports.EventoGrabado, vars 
 	r := &domain.RecetaPortal{Dominio: DominioDe(urlInicio), Origen: "grabada", Estado: domain.RecetaBorrador}
 	r.Pasos = append(r.Pasos, domain.PasoReceta{Accion: domain.PasoIr, Valor: "{{portal}}", Descripcion: "abrir el portal"})
 
+	eventos = LimpiarGrabacion(eventos)
+
 	// El último valor de cada campo es el que cuenta (el usuario pudo corregir)
 	ultimoLlenado := map[string]int{}
 	for i, e := range eventos {
@@ -124,12 +126,6 @@ func RecetaDesdeGrabacion(urlInicio string, eventos []ports.EventoGrabado, vars 
 			case strings.EqualFold(e.TipoCampo, "password"):
 				paso.Valor = "{{contrasena_portal}}"
 				contrasenaPortal = e.Valor
-			case variablePara(e.Valor, vars) != "":
-				k := variablePara(e.Valor, vars)
-				paso.Valor = "{{" + k + "}}"
-				if k == "usuario_portal" {
-					usuarioPortal = e.Valor
-				}
 			case reCampoCaptcha.MatchString(e.Selector + " " + e.Etiqueta):
 				paso.Accion = domain.PasoCaptcha
 				paso.ImagenSelector = e.ImagenCercana
@@ -137,16 +133,34 @@ func RecetaDesdeGrabacion(urlInicio string, eventos []ports.EventoGrabado, vars 
 			case usuarioPortal == "" && siguienteEsContrasena(eventos, i):
 				paso.Valor = "{{usuario_portal}}"
 				usuarioPortal = e.Valor
+			case variablePara(e.Valor, vars) != "":
+				k := variablePara(e.Valor, vars)
+				paso.Valor = "{{" + k + "}}"
+				if k == "usuario_portal" {
+					usuarioPortal = e.Valor
+				}
+			case variableSinCeros(e.Valor, vars) != "":
+				paso.Valor = "{{" + variableSinCeros(e.Valor, vars) + "|sin_ceros}}"
+			case e.TipoCampo == "autocompletar" && variableContenida(e.Valor, vars) != "":
+				// campo que sugiere opciones al escribir (p. ej. la estación): se escribe el dato y se
+				// elige la sugerencia
+				paso.Valor = "{{" + variableContenida(e.Valor, vars) + "}}"
 			default:
 				paso.Valor = e.Valor // dato fijo del portal (p. ej. una opción que siempre es igual)
 			}
+			if e.TipoCampo == "autocompletar" {
+				paso.Tipo = "autocompletar"
+			}
+			paso.Opcional = e.Opcional
 			r.Pasos = append(r.Pasos, paso)
 		case "seleccionar":
 			valor := e.Valor
 			if k := variablePara(e.Valor, vars); k != "" {
 				valor = "{{" + k + "}}"
+			} else if k := variableDeOpcion(e.Texto, vars); k != "" {
+				valor = "{{" + k + "}}" // "G03 - Gastos en general" -> {{uso_cfdi}}
 			}
-			r.Pasos = append(r.Pasos, domain.PasoReceta{Accion: domain.PasoSeleccionar, Selector: e.Selector, Valor: valor, Descripcion: "lista " + desc})
+			r.Pasos = append(r.Pasos, domain.PasoReceta{Accion: domain.PasoSeleccionar, Selector: e.Selector, Valor: valor, Descripcion: "lista " + desc, Opcional: e.Opcional})
 		case "clic":
 			r.Pasos = append(r.Pasos, domain.PasoReceta{Accion: domain.PasoClic, Selector: e.Selector, Descripcion: "botón " + desc})
 		case "descarga":
@@ -162,6 +176,110 @@ func RecetaDesdeGrabacion(urlInicio string, eventos []ports.EventoGrabado, vars 
 		}
 	}
 	return r, usuarioPortal, contrasenaPortal
+}
+
+// variableSinCeros reconoce un número escrito sin los ceros a la izquierda del ticket
+// ("669692" para el folio "000000669692").
+func variableSinCeros(valor string, vars map[string]string) string {
+	v := strings.TrimSpace(valor)
+	if v == "" || strings.HasPrefix(v, "0") || strings.Trim(v, "0123456789") != "" {
+		return ""
+	}
+	for _, k := range []string{"folio", "codigo_facturacion"} {
+		if d := vars[k]; d != "" && d != v && strings.TrimLeft(d, "0") == v {
+			return k
+		}
+	}
+	return ""
+}
+
+// variableContenida: el dato aparece dentro del texto (sugerencias tipo "PL/1751/EXP/ES/2015: ESTACIÓN").
+func variableContenida(valor string, vars map[string]string) string {
+	n := normalizarComparable(valor)
+	mejor := ""
+	for _, k := range []string{"permiso_cre", "rfc_comercio", "sucursal", "folio", "codigo_facturacion", "rfc"} {
+		if d := normalizarComparable(vars[k]); len(d) >= 4 && strings.Contains(n, d) && len(d) > len(normalizarComparable(vars[mejor])) {
+			mejor = k
+		}
+	}
+	return mejor
+}
+
+// variableDeOpcion: la opción elegida empieza con la clave del dato ("G03 - Gastos en general").
+func variableDeOpcion(texto string, vars map[string]string) string {
+	t := strings.ToUpper(strings.TrimSpace(texto))
+	for _, k := range []string{"uso_cfdi", "regimen", "forma_pago"} {
+		d := strings.ToUpper(strings.TrimSpace(vars[k]))
+		if d != "" && strings.HasPrefix(t, d) && (len(t) == len(d) || !esAlfanumerico(t[len(d)])) {
+			return k
+		}
+	}
+	return ""
+}
+
+func esAlfanumerico(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// LimpiarGrabacion quita de lo grabado los reintentos y desvíos del usuario, para que la receta
+// sea solo el camino que funcionó:
+//   - Si el usuario regresa a un botón/enlace que ya había pulsado (otro intento de iniciar sesión,
+//     volver a «Nueva factura» después de corregir sus datos fiscales...), todo lo que hizo entre
+//     las dos veces fue un intento fallido o un desvío y se quita. Los campos llenados en la misma
+//     página donde empezó el desvío se conservan (p. ej. la contraseña corregida), como opcionales.
+//   - Clics seguidos en el mismo botón cuentan como uno.
+//   - Lo que pasa después de la última descarga (cerrar sesión) no hace falta.
+func LimpiarGrabacion(eventos []ports.EventoGrabado) []ports.EventoGrabado {
+	ultimaDescarga := -1
+	for i, e := range eventos {
+		if e.Tipo == "descarga" {
+			ultimaDescarga = i
+		}
+	}
+	if ultimaDescarga >= 0 {
+		eventos = eventos[:ultimaDescarga+1]
+	}
+
+	var out []ports.EventoGrabado
+	for i := 0; i < len(eventos); i++ {
+		e := eventos[i]
+		if e.Tipo == "clic" {
+			// última vez que pulsó este mismo botón, sin cruzar una descarga
+			j := -1
+			for k := i + 1; k < len(eventos); k++ {
+				if eventos[k].Tipo == "descarga" {
+					break
+				}
+				if eventos[k].Tipo == "clic" && eventos[k].Selector == e.Selector {
+					j = k
+				}
+			}
+			if j > i {
+				for _, x := range eventos[i:j] {
+					if (x.Tipo == "llenar" || x.Tipo == "seleccionar") && x.URL == e.URL {
+						if x.Selector != e.Selector {
+							x.Opcional = x.Opcional || !mismaPaginaSegura(e.URL)
+							out = append(out, x)
+						}
+					}
+				}
+				i = j - 1 // seguir desde la última vez que lo pulsó
+				continue
+			}
+		}
+		if n := len(out); n > 0 && e.Tipo == "clic" && out[n-1].Tipo == "clic" && out[n-1].Selector == e.Selector {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// mismaPaginaSegura: si el portal cambia de dirección en cada pantalla, un campo con la misma URL
+// es de la misma pantalla. Los portales que nunca cambian de dirección (formularios .aspx con
+// postback) no permiten asegurarlo; ahí los campos conservados quedan como opcionales.
+func mismaPaginaSegura(url string) bool {
+	return url != "" && !strings.Contains(strings.ToLower(url), ".aspx")
 }
 
 // siguienteEsContrasena: el campo de texto justo antes de una contraseña es el usuario.

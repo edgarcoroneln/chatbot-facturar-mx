@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -285,6 +286,27 @@ func protegerMarkdown(texto string) string {
 	})
 }
 
+// reCredencial reconoce mensajes como "Password: xxx", "contraseña es xxx" o "pwd=xxx".
+var reCredencial = regexp.MustCompile(`(?i)\b(password|passwd|contrase(ñ|n)a|pwd|pass|clave de acceso)\s*(:|=|es\b)\s*\S+`)
+
+// pareceCredencial dice si el texto trae una contraseña escrita.
+func pareceCredencial(texto string) bool { return reCredencial.MatchString(texto) }
+
+// borrarMensaje quita un mensaje del chat (p. ej. el que trae una contraseña).
+func (b *Bot) borrarMensaje(chatID int64, messageID int) {
+	if b.sendFn != nil {
+		b.sendFn(tgbotapi.NewDeleteMessage(chatID, messageID))
+		return
+	}
+	if b.api == nil {
+		return
+	}
+	if _, err := b.api.Request(tgbotapi.NewDeleteMessage(chatID, messageID)); err != nil {
+		log.Printf("No pude borrar el mensaje %d del chat %d: %v", messageID, chatID, err)
+		b.EnviarMensaje(chatID, "⚠️ No pude borrar tu mensaje con la contraseña; bórralo tú del chat, por favor.")
+	}
+}
+
 // send envía a Telegram (o a sendFn en pruebas).
 func (b *Bot) send(c tgbotapi.Chattable) (tgbotapi.Message, error) {
 	if b.sendFn != nil {
@@ -328,7 +350,12 @@ func (b *Bot) EnviarOpciones(chatID int64, texto string, opciones []ports.Opcion
 	for _, o := range opciones {
 		filas = append(filas, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(o.Texto, o.Dato)))
 	}
-	return b.EnviarMensajeConBotones(chatID, texto, filas)
+	// texto plano: estos mensajes traen nombres de campos del portal ("*Folio", "rstation_Input")
+	// que romperían el Markdown
+	msg := tgbotapi.NewMessage(chatID, texto)
+	msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(filas...)
+	_, err := b.send(msg)
+	return err
 }
 
 func (b *Bot) EnviarMensajeConBotones(chatID int64, texto string, botones [][]tgbotapi.InlineKeyboardButton) error {
@@ -401,6 +428,17 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		} else if data == "btn_config" {
 			// No se puede iniciar config sin onboardingSvc, mostrar error
 			b.EnviarMensaje(chatID, "⚠️ Primero configura tu cuenta con /start.")
+		}
+		return
+	}
+
+	// HU-51: cuentas de /mis_portales: "btn_cuenta_act_2", "btn_cuenta_del_2"
+	if strings.HasPrefix(data, "btn_cuenta_act_") || strings.HasPrefix(data, "btn_cuenta_del_") {
+		n, _ := strconv.Atoi(data[len("btn_cuenta_act_"):])
+		if strings.HasPrefix(data, "btn_cuenta_act_") {
+			facturacionSvc.ActualizarCuentaListada(chatID, n)
+		} else {
+			facturacionSvc.BorrarCuentaListada(chatID, n)
 		}
 		return
 	}
@@ -482,6 +520,8 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 		} else {
 			b.enviarMenuPrincipal(chatID)
 		}
+	case "btn_cuenta_capturar":
+		facturacionSvc.IniciarCapturaCuenta(chatID)
 	case "btn_receta_ensenar":
 		go facturacionSvc.EnsenarPortal(chatID)
 	case "btn_receta_ia":
@@ -497,7 +537,7 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 	case "btn_aceptar_privacidad":
 		b.btnAceptarPrivacidad(chatID, onboardingSvc, chatID)
 	case "btn_confirmar_borrar":
-		b.btnConfirmarBorrar(chatID, onboardingSvc, tenantID)
+		b.btnConfirmarBorrar(chatID, onboardingSvc, tenantID, facturacionSvc)
 	default:
 		b.EnviarMensaje(chatID, "❓ Opción no reconocida. Usa el menú principal.")
 	}
@@ -589,6 +629,8 @@ func (b *Bot) manejarComando(msg *tgbotapi.Message, facturacionSvc *services.Fac
 		b.cmdEstado(chatID, facturacionSvc)
 	case "comercios":
 		b.cmdComercios(chatID, facturacionSvc)
+	case "mis_portales":
+		facturacionSvc.MisPortales(chatID)
 	case "ayuda":
 		b.cmdAyuda(chatID)
 	case "privacidad":
@@ -705,6 +747,7 @@ func (b *Bot) cmdAyuda(chatID int64) {
 • ⚙️ Configurar datos fiscales
 • 📊 Estado de facturas
 • 🏪 Comercios aprendidos
+• 🔑 Cuentas de portales: /mis_portales
 • 📷 Facturar ticket
 • ☁️ Google Drive
 • 📋 Google Sheets
@@ -1222,7 +1265,13 @@ func (b *Bot) procesarSeleccionRFC(chatID int64, texto string, facturacionSvc *s
 }
 
 // btnConfirmarBorrar ejecuta el borrado de cuenta (HU-22)
-func (b *Bot) btnConfirmarBorrar(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64) {
+func (b *Bot) btnConfirmarBorrar(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64, facturacionSvc *services.FacturacionService) {
+	if facturacionSvc != nil {
+		if err := facturacionSvc.BorrarCuentasPortal(); err != nil {
+			b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error borrando tus cuentas de portales: %s", err.Error()))
+			return
+		}
+	}
 	err := onboardingSvc.BorrarCuenta(tenantID)
 	if err != nil {
 		b.EnviarMensaje(chatID, fmt.Sprintf("❌ Error borrando cuenta: %s", err.Error()))
@@ -1312,6 +1361,9 @@ func (b *Bot) avisarErrorTicket(chatID int64, err error) {
 func (b *Bot) despuesDeProcesarTicket(chatID int64, facturacionSvc *services.FacturacionService) {
 	comercio := facturacionSvc.ObtenerComercioDetectado()
 	if comercio == nil {
+		if facturacionSvc.PortalEnCurso(chatID) {
+			return // el motor de recetas ya le dijo qué sigue
+		}
 		b.EnviarMensaje(chatID, "✅ Ticket recibido y en proceso de facturación.")
 		return
 	}
@@ -1455,7 +1507,28 @@ func (b *Bot) manejarTexto(msg *tgbotapi.Message, facturacionSvc *services.Factu
 	chatID := msg.Chat.ID
 	texto := strings.TrimSpace(msg.Text)
 
-	log.Printf("Texto recibido de chat %d: %s", chatID, texto)
+	// HU-51: usuario/contraseña de un portal. No se escribe en el log y el mensaje con la
+	// contraseña se borra del chat en cuanto se lee.
+	if facturacionSvc != nil && facturacionSvc.CapturaCuentaActiva(chatID) {
+		log.Printf("Chat %d: dato de cuenta de portal recibido (no se registra)", chatID)
+		if facturacionSvc.RecibirDatoCuenta(chatID, msg.Text) {
+			b.borrarMensaje(chatID, msg.MessageID)
+		}
+		return
+	}
+
+	// Una contraseña escrita como mensaje normal: borrarla del chat y no registrarla.
+	if pareceCredencial(texto) {
+		log.Printf("Chat %d: el mensaje parecía traer una contraseña; se borró y no se registra", chatID)
+		b.borrarMensaje(chatID, msg.MessageID)
+		b.EnviarMensaje(chatID, "🔒 Borré tu mensaje porque parecía traer una contraseña. "+
+			"Para guardar la cuenta de un portal usa /mis_portales, o el botón 🔑 cuando te la pida: "+
+			"así se guarda cifrada y no queda escrita en el chat. Te recomiendo cambiar esa contraseña en el portal.")
+		return
+	}
+
+	// El texto libre no se escribe completo en el registro: puede traer datos personales.
+	log.Printf("Texto recibido de chat %d (%d caracteres)", chatID, len([]rune(texto)))
 
 	// Un portal está esperando el CAPTCHA de este chat, o hay una ventana de «enséñame» abierta
 	if facturacionSvc != nil && facturacionSvc.EsperaCaptcha(chatID) {
@@ -1753,7 +1826,9 @@ func (b *Bot) finalizarComercioNuevo(chatID int64, facturacionSvc *services.Fact
 	}
 
 	b.limpiarDatosUsuario(chatID)
-	b.EnviarMensaje(chatID, "✅ Comercio configurado (sin credenciales). La facturación continuará automáticamente.")
+	if !facturacionSvc.PortalEnCurso(chatID) {
+		b.EnviarMensaje(chatID, "✅ Comercio configurado (sin credenciales). La facturación continuará automáticamente.")
+	}
 }
 
 // procesarRespuestaCaptcha procesa la respuesta del usuario al CAPTCHA (HU-26)

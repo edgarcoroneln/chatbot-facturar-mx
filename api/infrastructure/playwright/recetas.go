@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	esperaPaso     = 10 * time.Second
 	esperaNavegar  = 30 * time.Second
 	esperaExiste   = 4 * time.Second
+	esperaVisible  = 30 * time.Second // lo que puede tardar el portal en mostrar algo que ya está
 	esperaDescarga = 30 * time.Second
 	maxPasosAgente = 30
 	maxTextoPagina = 1500
@@ -129,6 +131,8 @@ func (s *Service) nuevaSesion() (*sesionNavegador, error) {
 	ctx, err := s.browser.NewContext(playwright.BrowserNewContextOptions{
 		AcceptDownloads: playwright.Bool(true),
 		Locale:          playwright.String("es-MX"),
+		// del tamaño de una pantalla de escritorio, como cuando se grabó la receta
+		Viewport: &playwright.Size{Width: 1440, Height: 900},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("no se pudo abrir el navegador: %w", err)
@@ -156,7 +160,9 @@ func hacerPaso(ses *sesionNavegador, p domain.PasoReceta, vars map[string]string
 		}
 		valor = v
 	}
-	loc := func() playwright.Locator { return pagina.Locator(p.Selector).First() }
+	// Si el selector coincide con varias copias (p. ej. el menú de escritorio y el de celular),
+	// usar la que se ve.
+	loc := func() playwright.Locator { return primeraVisible(pagina, p.Selector) }
 	ms := playwright.Float(float64(esperaPaso.Milliseconds()))
 	// Si el elemento no aparece en pocos segundos, el portal probablemente cambió: fallar rápido
 	// para que la reparación entre sin esperar todo el tiempo de la acción.
@@ -164,7 +170,26 @@ func hacerPaso(ses *sesionNavegador, p domain.PasoReceta, vars map[string]string
 	case domain.PasoLlenar, domain.PasoSeleccionar, domain.PasoClic, domain.PasoCaptcha, domain.PasoDescargar:
 		if err := loc().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateAttached,
 			Timeout: playwright.Float(float64(esperaExiste.Milliseconds()))}); err != nil {
-			return fmt.Errorf("no encontré %q en la página", p.Descripcion)
+			return fmt.Errorf("no encontré %q en la página: %w", p.Descripcion, errNoEncontrado)
+		}
+	}
+	// Un enlace que existe pero no se ve (dentro de un menú que se abre al pasar el mouse,
+	// o colapsado): ir directo a su dirección en vez de esperar a que aparezca.
+	if p.Accion == domain.PasoClic && !visible(pagina, p.Selector) {
+		if href := enlaceDirecto(primeraVisible(pagina, p.Selector)); href != "" {
+			log.Printf("Receta: %q no se ve; abro su enlace directamente", p.Descripcion)
+			_, err := pagina.Goto(absoluta(pagina.URL(), href), playwright.PageGotoOptions{WaitUntil: playwright.WaitUntilStateLoad,
+				Timeout: playwright.Float(float64(esperaNavegar.Milliseconds()))})
+			return err
+		}
+	}
+	// El elemento está pero todavía no se ve (el portal sigue cargando, p. ej. tras «Agregar
+	// Ticket»): esperarlo. No es un cambio del portal, así que no se repara.
+	switch p.Accion {
+	case domain.PasoLlenar, domain.PasoSeleccionar, domain.PasoClic, domain.PasoDescargar:
+		if err := pagina.Locator(p.Selector + " >> visible=true").First().WaitFor(playwright.LocatorWaitForOptions{
+			State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(float64(esperaVisible.Milliseconds()))}); err != nil {
+			return fmt.Errorf("%q está en la página pero no apareció en %v", p.Descripcion, esperaVisible)
 		}
 	}
 
@@ -174,6 +199,9 @@ func hacerPaso(ses *sesionNavegador, p domain.PasoReceta, vars map[string]string
 			Timeout: playwright.Float(float64(esperaNavegar.Milliseconds()))})
 		return err
 	case domain.PasoLlenar:
+		if p.Tipo == "autocompletar" {
+			return llenarAutocompletar(pagina, loc(), valor)
+		}
 		return loc().Fill(valor, playwright.LocatorFillOptions{Timeout: ms})
 	case domain.PasoSeleccionar:
 		if err := loc().WaitFor(playwright.LocatorWaitForOptions{Timeout: ms}); err != nil {
@@ -298,10 +326,30 @@ func (s *Service) EjecutarReceta(r *domain.RecetaPortal, vars map[string]string,
 	}
 	defer ses.cerrar()
 	res := &ports.ResultadoEjecucion{PasosReparados: map[int]string{}}
+	if err := seguirPasos(ses, r, vars, h, res); err != nil {
+		return res, err
+	}
+	if res.XML == nil && res.PDF == nil {
+		res.Mensaje = textoPagina(ses.pagina)
+		return res, errors.New("la receta terminó sin descargar la factura")
+	}
+	return res, nil
+}
 
+// seguirPasos hace los pasos de la receta en la sesión: repara los que fallan si hay
+// reparador, salta el CAPTCHA que no aparece y lo resuelve si aparece al enviar.
+func seguirPasos(ses *sesionNavegador, r *domain.RecetaPortal, vars map[string]string, h ports.ManejadorEjecucion, res *ports.ResultadoEjecucion) error {
+	captchaSaltado := -1 // CAPTCHA que el portal no mostró (algunos lo piden solo tras un intento fallido)
 	for i, paso := range r.Pasos {
+		if paso.Accion == domain.PasoCaptcha && paso.Selector != "" && !visible(ses.pagina, paso.Selector) {
+			log.Printf("Receta %s: el portal no mostró el CAPTCHA (paso %d); sigo sin él", r.Dominio, i+1)
+			captchaSaltado = i
+			continue
+		}
 		err := hacerPaso(ses, paso, vars, h, res)
-		if err != nil && h.Reparar != nil && paso.Selector != "" && !esErrorDeDatos(err) {
+		// Reparar solo si el elemento ya no existe (el portal cambió). Si existe pero tardó o no
+		// respondió, otro elemento «parecido» llevaría la receta por un camino equivocado.
+		if err != nil && h.Reparar != nil && paso.Selector != "" && errors.Is(err, errNoEncontrado) {
 			log.Printf("Receta %s: el paso %d (%s) falló, intento repararlo: %v", r.Dominio, i+1, paso.Descripcion, err)
 			if elementos, errEl := listarElementos(ses.pagina); errEl == nil {
 				if sel, errRep := h.Reparar(paso, elementos); errRep == nil && sel != "" && sel != paso.Selector {
@@ -319,18 +367,128 @@ func (s *Service) EjecutarReceta(r *domain.RecetaPortal, vars map[string]string,
 				continue
 			}
 			res.Mensaje = textoPagina(ses.pagina)
-			return res, &ports.ErrPasoFallido{Indice: i, Paso: paso, Detalle: err.Error()}
+			guardarDepuracion(ses.pagina, r.Dominio, i+1)
+			return &ports.ErrPasoFallido{Indice: i, Paso: paso, Detalle: err.Error()}
+		}
+		if paso.Accion == domain.PasoClic {
+			log.Printf("Receta %s: tras el paso %d (%s) la página es %s", r.Dominio, i+1, paso.Descripcion, rutaSinConsulta(ses.pagina.URL()))
+		}
+		// Tras enviar el formulario, el portal puede aparecer pidiendo el CAPTCHA que antes no
+		// mostró: repetir ese bloque (usuario, contraseña, CAPTCHA, clic) ya con él.
+		if paso.Accion == domain.PasoClic && captchaSaltado >= 0 {
+			c := captchaSaltado
+			captchaSaltado = -1
+			if visible(ses.pagina, r.Pasos[c].Selector) {
+				desde := inicioDeBloque(r.Pasos, c)
+				log.Printf("Receta %s: el portal pidió el CAPTCHA al enviar; repito los pasos %d a %d", r.Dominio, desde+1, i+1)
+				for j := desde; j <= i; j++ {
+					if err := hacerPaso(ses, r.Pasos[j], vars, h, res); err != nil && !r.Pasos[j].Opcional {
+						res.Mensaje = textoPagina(ses.pagina)
+						return &ports.ErrPasoFallido{Indice: j, Paso: r.Pasos[j], Detalle: err.Error()}
+					}
+				}
+			}
 		}
 	}
-	if res.XML == nil && res.PDF == nil {
-		res.Mensaje = textoPagina(ses.pagina)
-		return res, errors.New("la receta terminó sin descargar la factura")
-	}
-	return res, nil
+	return nil
 }
 
-func esErrorDeDatos(err error) bool {
-	return strings.Contains(err.Error(), "falta el dato") || strings.Contains(err.Error(), "CAPTCHA")
+// guardarDepuracion deja una captura y el HTML de la página donde falló la receta, en
+// DIR_DEPURACION (por omisión ./data/depuracion, que no se sube al repositorio).
+func guardarDepuracion(pagina playwright.Page, dominio string, paso int) {
+	dir := os.Getenv("DIR_DEPURACION")
+	if dir == "" {
+		dir = filepath.Join("data", "depuracion")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	base := filepath.Join(dir, fmt.Sprintf("%s-paso%d", dominio, paso))
+	if _, err := pagina.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(base + ".png"), FullPage: playwright.Bool(true)}); err == nil {
+		log.Printf("Receta %s: falló en %s; captura en %s.png", dominio, rutaSinConsulta(pagina.URL()), base)
+	}
+	if html, err := pagina.Content(); err == nil {
+		os.WriteFile(base+".html", []byte(html), 0o600)
+	}
+}
+
+// rutaSinConsulta quita la parte "?..." de una dirección, que puede traer datos de sesión.
+func rutaSinConsulta(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		return u[:i]
+	}
+	return u
+}
+
+// errNoEncontrado: el elemento del paso no existe en la página (el portal cambió).
+var errNoEncontrado = errors.New("el elemento no existe")
+
+// primeraVisible es la primera coincidencia visible del selector, o la primera a secas si
+// ninguna se ve todavía.
+func primeraVisible(pagina playwright.Page, selector string) playwright.Locator {
+	vis := pagina.Locator(selector + " >> visible=true")
+	if n, err := vis.Count(); err == nil && n > 0 {
+		return vis.First()
+	}
+	return pagina.Locator(selector).First()
+}
+
+// visible espera unos segundos a que alguna copia del elemento se vea en la página.
+func visible(pagina playwright.Page, selector string) bool {
+	return pagina.Locator(selector+" >> visible=true").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(float64(esperaExiste.Milliseconds()))}) == nil
+}
+
+// enlaceDirecto da el href de un enlace que se puede abrir sin hacer clic ("" si es un botón,
+// un ancla "#" o código javascript:, que necesitan el clic real).
+func enlaceDirecto(loc playwright.Locator) string {
+	v, err := loc.Evaluate(`el => (el.tagName === 'A' && el.getAttribute('href')) || ''`, nil)
+	href, _ := v.(string)
+	href = strings.TrimSpace(href)
+	if err != nil || href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(strings.ToLower(href), "javascript:") {
+		return ""
+	}
+	return href
+}
+
+// inicioDeBloque es el primer paso del formulario que contiene al paso c: los campos que lo
+// preceden hasta la última navegación o clic.
+func inicioDeBloque(pasos []domain.PasoReceta, c int) int {
+	j := c
+	for j > 0 {
+		switch pasos[j-1].Accion {
+		case domain.PasoLlenar, domain.PasoSeleccionar, domain.PasoCaptcha:
+			j--
+			continue
+		}
+		break
+	}
+	return j
+}
+
+// sugerencias de los controles de autocompletar más comunes
+const selectorSugerencias = `.rcbList li, li.rcbItem, [role=option], .ui-menu-item, .autocomplete-suggestion, .tt-suggestion, .select2-results__option`
+
+// llenarAutocompletar escribe tecla por tecla (estos controles buscan al escribir) y elige la
+// sugerencia que contiene el dato. Si no aparece ninguna, deja lo escrito.
+func llenarAutocompletar(pagina playwright.Page, campo playwright.Locator, valor string) error {
+	ms := playwright.Float(float64(esperaPaso.Milliseconds()))
+	if err := campo.Fill("", playwright.LocatorFillOptions{Timeout: ms}); err != nil {
+		return err
+	}
+	if err := campo.PressSequentially(valor, playwright.LocatorPressSequentiallyOptions{Delay: playwright.Float(40), Timeout: ms}); err != nil {
+		return err
+	}
+	sugerencia := pagina.Locator(selectorSugerencias).Filter(playwright.LocatorFilterOptions{HasText: valor}).First()
+	if err := sugerencia.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(6000)}); err != nil {
+		log.Printf("Autocompletar: no apareció una sugerencia con %q; dejo lo escrito", recortar(valor, 40))
+		return campo.Press("Tab")
+	}
+	if err := sugerencia.Click(playwright.LocatorClickOptions{Timeout: ms}); err != nil {
+		return err
+	}
+	pagina.WaitForLoadState(playwright.PageWaitForLoadStateOptions{State: playwright.LoadStateNetworkidle, Timeout: playwright.Float(5000)})
+	return nil
 }
 
 var _ ports.EjecutorRecetas = (*Service)(nil)

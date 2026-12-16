@@ -62,6 +62,9 @@ func pasoDesdeAccion(a ports.AccionAgente, el ports.ElementoPagina, vars map[str
 		p.Accion = domain.PasoSeleccionar
 		return p, usarVariable()
 	case "captcha":
+		if el.Tipo != "captcha" {
+			return p, fmt.Errorf("%q no es un CAPTCHA; no se lo pidas al usuario", el.Etiqueta)
+		}
 		p.Accion = domain.PasoCaptcha
 		return p, nil
 	case "clic":
@@ -157,6 +160,18 @@ func accionPorReglas(elementos []ports.ElementoPagina, hechos map[string]bool, v
 	return ports.AccionAgente{}, false
 }
 
+const maxFallasSeguidas = 5
+
+// pideCuenta indica que la página es un inicio de sesión: tiene un campo de contraseña.
+func pideCuenta(elementos []ports.ElementoPagina) bool {
+	for _, e := range elementos {
+		if e.Tipo == "password" {
+			return true
+		}
+	}
+	return false
+}
+
 // marcarElementos agrega a la etiqueta "(ya hecho)" para que el modelo no repita acciones.
 func marcarElementos(elementos []ports.ElementoPagina, hechos map[string]bool) []ports.ElementoPagina {
 	out := make([]ports.ElementoPagina, len(elementos))
@@ -200,6 +215,7 @@ func (s *Service) Explorar(urlInicio, objetivo string, vars map[string]string, a
 	urlActual := ses.pagina.URL()
 	descargados := map[string]bool{}
 	repetidas := map[string]int{}
+	fallasSeguidas := 0 // acciones del modelo que no funcionaron, una tras otra
 	for paso := 0; paso < maxPasosAgente; paso++ {
 		if res.XML != nil && res.PDF != nil {
 			return res, nil
@@ -211,6 +227,13 @@ func (s *Service) Explorar(urlInicio, objetivo string, vars map[string]string, a
 		elementos, err := listarElementos(ses.pagina)
 		if err != nil {
 			return res, err
+		}
+		if pideCuenta(elementos) && (v["usuario_portal"] == "" || v["contrasena_portal"] == "") {
+			res.Mensaje = textoPagina(ses.pagina)
+			return res, ports.ErrRequiereCuenta
+		}
+		if fallasSeguidas >= maxFallasSeguidas {
+			break
 		}
 		accion, porReglas := accionPorReglas(elementos, hechos, v, descargados)
 		if !porReglas {
@@ -225,6 +248,7 @@ func (s *Service) Explorar(urlInicio, objetivo string, vars map[string]string, a
 		}
 		if accion.Elemento < 0 || accion.Elemento >= len(elementos) {
 			historial = append(historial, fmt.Sprintf("ERROR: el elemento %d no existe", accion.Elemento))
+			fallasSeguidas++
 			continue
 		}
 		el := elementos[accion.Elemento]
@@ -232,6 +256,7 @@ func (s *Service) Explorar(urlInicio, objetivo string, vars map[string]string, a
 		if repetidas[clave]++; repetidas[clave] > 2 {
 			historial = append(historial, fmt.Sprintf("ERROR: ya intentaste %s en %q varias veces; elige otra cosa", accion.Accion, el.Etiqueta))
 			hechos[el.Selector] = true
+			fallasSeguidas++
 			continue
 		}
 		// si el modelo quiere escribir en un CAPTCHA, es un CAPTCHA
@@ -244,9 +269,11 @@ func (s *Service) Explorar(urlInicio, objetivo string, vars map[string]string, a
 		}
 		if err != nil {
 			historial = append(historial, fmt.Sprintf("ERROR al hacer %s en [%d] %q: %v", accion.Accion, accion.Elemento, el.Etiqueta, recortar(err.Error(), 120)))
+			fallasSeguidas++
 			continue
 		}
 		hechos[el.Selector] = true
+		fallasSeguidas = 0
 		if p.Accion == domain.PasoDescargar {
 			if res.XML != nil {
 				descargados["xml"] = true

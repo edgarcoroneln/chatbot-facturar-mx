@@ -2,6 +2,8 @@ package playwright
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -89,4 +91,61 @@ func TestExplorar_OllamaLocal(t *testing.T) {
 		url = "http://localhost:11434"
 	}
 	explorarYRepetir(t, llm.NewAgente(url, os.Getenv("LLM_AGENTE_MODEL")))
+}
+
+// Portal con inicio de sesión y sin cuenta guardada: se detiene de inmediato, sin pedir CAPTCHA.
+func TestExplorar_SinCuentaSeDetiene(t *testing.T) {
+	s := servicioPrueba(t)
+	srv := httptest.NewServer(&portalPrueba{})
+	defer srv.Close()
+	vars := varsPortalPrueba(srv.URL + "/")
+	delete(vars, "usuario_portal")
+	delete(vars, "contrasena_portal")
+	_, err := s.Explorar(srv.URL+"/", "facturar", vars, agenteDeReglas{}, ports.ManejadorEjecucion{
+		PedirCaptcha: func([]byte) (string, error) { t.Error("no debe pedir CAPTCHA sin cuenta"); return "", nil },
+	})
+	if !errors.Is(err, ports.ErrRequiereCuenta) {
+		t.Fatalf("esperaba ErrRequiereCuenta: %v", err)
+	}
+}
+
+// Campo que sugiere opciones al escribir (como la estación en FacturaGAS): se escribe el dato y se
+// elige la sugerencia.
+func TestLlenarAutocompletar(t *testing.T) {
+	s := servicioPrueba(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte(`<html><body><input id="est_Input" class="rcbInput" role="combobox"><input id="elegida" type="hidden">
+			<div class="rcbSlide"><ul class="rcbList"></ul></div>
+			<script>
+			const c = document.getElementById('est_Input'), l = document.querySelector('.rcbList');
+			c.addEventListener('keyup', () => {
+				l.innerHTML = '';
+				if (c.value.length < 4) return;
+				for (const t of ['PL/9999/EXP/ES/2015: OTRA', 'PL/1234/EXP/ES/2015: ESTACION PRUEBA'])
+					if (t.startsWith(c.value)) { const li = document.createElement('li'); li.className = 'rcbItem'; li.textContent = t;
+						li.onclick = () => { c.value = t; document.getElementById('elegida').value = t.split(':')[0]; l.innerHTML = ''; }; l.appendChild(li); }
+			});
+			</script></body></html>`))
+	}))
+	defer srv.Close()
+	ses, err := s.nuevaSesion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ses.cerrar()
+	res := &ports.ResultadoEjecucion{}
+	vars := map[string]string{"portal": srv.URL, "permiso_cre": "PL/1234/EXP/ES/2015"}
+	for _, p := range []domain.PasoReceta{
+		{Accion: domain.PasoIr, Valor: "{{portal}}"},
+		{Accion: domain.PasoLlenar, Selector: "#est_Input", Valor: "{{permiso_cre}}", Tipo: "autocompletar", Descripcion: "estación"},
+	} {
+		if err := hacerPaso(ses, p, vars, ports.ManejadorEjecucion{}, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, _ := ses.pagina.Locator("#elegida").InputValue()
+	if v != "PL/1234/EXP/ES/2015" {
+		t.Fatalf("no se eligió la sugerencia: %q", v)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -55,6 +56,11 @@ const scriptGrabador = `(() => {
     }
     return '';
   };
+  // campo que sugiere opciones mientras se escribe (Telerik RadComboBox, jQuery UI, datalist...)
+  const esAutocompletar = el => el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-autocomplete') ||
+    !!el.getAttribute('list') || /rcbInput|ui-autocomplete-input|select2|typeahead|autocomplete/i.test(el.className || '');
+  const llenado = el => ({ tipo: 'llenar', selector: selector(el), valor: el.value,
+    tipo_campo: esAutocompletar(el) ? 'autocompletar' : el.type, etiqueta: etiqueta(el), imagen: imagenCercana(el) });
   const mandar = d => { try { window.__grabar(JSON.stringify(Object.assign({ url: location.href, t: performance.timeOrigin + performance.now() }, d))); } catch (e) {} };
   document.addEventListener('change', e => {
     const el = e.target;
@@ -62,10 +68,23 @@ const scriptGrabador = `(() => {
     if (['checkbox', 'radio'].includes(el.type)) { mandar({ tipo: 'clic', selector: selector(el), etiqueta: etiqueta(el) }); return; }
     if (el.tagName === 'SELECT') {
       const op = el.options[el.selectedIndex];
-      mandar({ tipo: 'seleccionar', selector: selector(el), valor: op ? (op.value || op.text) : '', etiqueta: etiqueta(el) });
+      mandar({ tipo: 'seleccionar', selector: selector(el), valor: op ? (op.value || op.text) : '', texto: op ? limpio(op.text) : '', etiqueta: etiqueta(el) });
       return;
     }
-    mandar({ tipo: 'llenar', selector: selector(el), valor: el.value, tipo_campo: el.type, etiqueta: etiqueta(el), imagen: imagenCercana(el) });
+    mandar(llenado(el));
+  }, true);
+  // También al escribir: si el usuario da Enter, la página se envía antes del evento «change» y el
+  // campo (p. ej. el CAPTCHA) se perdería. Se guarda el último valor de cada campo.
+  let pendiente = null;
+  document.addEventListener('input', e => {
+    const el = e.target;
+    if (!el.matches || !el.matches('input, textarea') || ['hidden', 'checkbox', 'radio'].includes(el.type)) return;
+    clearTimeout(pendiente);
+    pendiente = setTimeout(() => mandar(llenado(el)), 300);
+  }, true);
+  document.addEventListener('keydown', e => {
+    const el = e.target;
+    if (e.key === 'Enter' && el.matches && el.matches('input')) { clearTimeout(pendiente); mandar(llenado(el)); }
   }, true);
   document.addEventListener('click', e => {
     const el = e.target.closest && e.target.closest('button, a, input[type=submit], input[type=button], input[type=image], [role=button]');
@@ -85,10 +104,14 @@ type sesionGrabacion struct {
 	abiertas   int
 	terminada  chan struct{}
 	cerrarUna  sync.Once
+	// desde: no se graba nada anterior a este momento (ms), p. ej. el inicio de sesión que
+	// hizo el bot solo; math.MaxFloat64 mientras lo hace.
+	desde         float64
+	previosHechos bool
 }
 
 // IniciarGrabacion abre una ventana visible en el portal y empieza a grabar.
-func (s *Service) IniciarGrabacion(urlInicio string) (ports.SesionGrabacion, error) {
+func (s *Service) IniciarGrabacion(urlInicio string, previos *ports.PasosPrevios) (ports.SesionGrabacion, error) {
 	if s.playwright == nil {
 		if err := s.Iniciar(); err != nil {
 			return nil, err
@@ -132,6 +155,10 @@ func (s *Service) IniciarGrabacion(urlInicio string) (ports.SesionGrabacion, err
 		if ev.Momento == 0 {
 			ev.Momento = float64(time.Now().UnixNano()) / 1e6
 		}
+		if ev.Momento < ses.desde {
+			ses.mu.Unlock()
+			return nil // lo hizo el bot (pasos previos), no el usuario
+		}
 		ses.eventos = append(ses.eventos, ev)
 		ses.mu.Unlock()
 		return nil
@@ -151,12 +178,50 @@ func (s *Service) IniciarGrabacion(urlInicio string) (ports.SesionGrabacion, err
 		return nil, err
 	}
 	ses.pagina = pagina
-	if _, err := pagina.Goto(urlInicio, playwright.PageGotoOptions{Timeout: playwright.Float(float64(esperaNavegar.Milliseconds()))}); err != nil {
-		ses.cerrar()
-		return nil, fmt.Errorf("no se pudo abrir %s: %w", urlInicio, err)
+	if previos != nil && previos.Receta != nil && len(previos.Receta.Pasos) > 0 {
+		ses.hacerPrevios(previos)
 	}
-	log.Printf("Grabación iniciada en %s", urlInicio)
+	// Si hubo pasos previos, la ventana se queda donde quedó aunque hayan fallado: el usuario
+	// pudo haber empezado a usarla y regresarla al inicio le borraría lo que lleva.
+	if previos == nil || previos.Receta == nil || len(previos.Receta.Pasos) == 0 {
+		if _, err := pagina.Goto(urlInicio, playwright.PageGotoOptions{Timeout: playwright.Float(float64(esperaNavegar.Milliseconds()))}); err != nil {
+			ses.cerrar()
+			return nil, fmt.Errorf("no se pudo abrir %s: %w", urlInicio, err)
+		}
+	}
+	log.Printf("Grabación iniciada en %s", rutaSinConsulta(ses.pagina.URL()))
 	return ses, nil
+}
+
+// hacerPrevios sigue los pasos previos sin grabarlos. Si fallan, la grabación empieza desde
+// el principio del portal (el usuario hace todo).
+func (ses *sesionGrabacion) hacerPrevios(previos *ports.PasosPrevios) {
+	ses.mu.Lock()
+	ses.desde = math.MaxFloat64
+	ses.mu.Unlock()
+	nav := &sesionNavegador{ctx: ses.ctx, pagina: ses.pagina}
+	ses.ctx.OnPage(func(p playwright.Page) { nav.pagina = p })
+	res := &ports.ResultadoEjecucion{PasosReparados: map[int]string{}}
+	err := seguirPasos(nav, previos.Receta, previos.Vars, previos.Manejador, res)
+	if err != nil {
+		log.Printf("Grabación: no pude hacer los pasos previos (%v); el usuario sigue desde %s", err, rutaSinConsulta(nav.pagina.URL()))
+		ses.pagina = nav.pagina
+	} else {
+		ses.pagina = nav.pagina
+		log.Printf("Grabación: hice %d pasos previos; grabo desde %s", len(previos.Receta.Pasos), rutaSinConsulta(ses.pagina.URL()))
+	}
+	// Dar tiempo a que lleguen los eventos de los últimos clics automáticos antes de grabar.
+	time.Sleep(700 * time.Millisecond)
+	ses.mu.Lock()
+	ses.desde = float64(time.Now().UnixNano()) / 1e6
+	ses.previosHechos = err == nil
+	ses.mu.Unlock()
+}
+
+func (ses *sesionGrabacion) PreviosHechos() bool {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.previosHechos
 }
 
 // vigilarPagina guarda las descargas y detecta cuando el usuario cierra la ventana.

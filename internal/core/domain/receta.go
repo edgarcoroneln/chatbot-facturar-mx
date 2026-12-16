@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -74,17 +75,32 @@ var VariablesReceta = map[string]string{
 	"contrasena_portal":  "contraseña de la cuenta del portal",
 }
 
-// ReVariable reconoce una variable de receta: {{folio}}
-var ReVariable = regexp.MustCompile(`\{\{\s*([a-z_]+)\s*\}\}`)
+// ReVariable reconoce una variable de receta, con filtro opcional: {{folio}}, {{folio|sin_ceros}}
+var ReVariable = regexp.MustCompile(`\{\{\s*([a-z_]+)\s*(?:\|\s*([a-z_]+)\s*)?\}\}`)
+
+// FiltrosReceta transforman el dato antes de escribirlo en el portal.
+var FiltrosReceta = map[string]func(string) string{
+	// sin_ceros: "000000669692" -> "669692" (portales que piden el folio sin ceros a la izquierda)
+	"sin_ceros": func(v string) string {
+		if t := strings.TrimLeft(v, "0"); t != "" {
+			return t
+		}
+		return "0"
+	},
+}
 
 // RellenarValor sustituye las variables {{nombre}} de un valor de receta.
 func RellenarValor(plantilla string, vars map[string]string) (string, error) {
 	var faltante string
 	res := ReVariable.ReplaceAllStringFunc(plantilla, func(m string) string {
-		clave := ReVariable.FindStringSubmatch(m)[1]
+		sub := ReVariable.FindStringSubmatch(m)
+		clave := sub[1]
 		v, ok := vars[clave]
 		if !ok || v == "" {
 			faltante = clave
+		}
+		if f := FiltrosReceta[sub[2]]; f != nil && v != "" {
+			v = f(v)
 		}
 		return v
 	})

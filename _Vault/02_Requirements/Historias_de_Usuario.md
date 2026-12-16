@@ -529,6 +529,68 @@
 
 ---
 
+### HU-51 — Registro de cuentas en portales de facturación (usuario y contraseña por sitio)
+
+**Como** usuario  
+**Quiero** registrar una sola vez mi usuario y contraseña de cada portal de facturación que exige cuenta  
+**Para** que el bot pueda facturar ahí por mí; sin esa cuenta guardada, la facturación automática en esos portales no funciona
+
+**Contexto (aprendido al facturar en G500):** el portal FacturaGAS de ControlGAS, que usan las estaciones G500, no permite facturar sin registro. Solo ofrece «Iniciar sesión» (usuario, contraseña y CAPTCHA), «Crear cuenta» y «Recuperar contraseña». Sin una cuenta guardada, ni la receta aprendida ni el agente de IA pueden avanzar del inicio de sesión. Hoy la cuenta solo se guarda de forma indirecta, al grabar con 🎓 Enséñame (tabla `credencial_portal`), y en la primera grabación el usuario quedó vacío. Un mismo portal suele servir a muchas sucursales: FacturaGAS es un solo dominio para todas las estaciones G500, que se distinguen por su permiso CRE.
+
+### Criterios de aceptación
+- [ ] **Registro de sitios de facturación:** cada portal (por dominio) guarda su nombre, la URL de inicio de sesión, la URL de alta de cuenta, si requiere cuenta (sí, no o por confirmar) y la plataforma (p. ej. «FacturaGAS / ControlGAS»). Lo comparten todos los comercios y sucursales que usan ese portal
+- [ ] **Detección automática:** si el portal muestra una pantalla de inicio de sesión (campo de contraseña), se marca como «requiere cuenta»
+- [ ] **Aviso antes de intentar:** al confirmar un ticket cuyo portal requiere cuenta y el usuario no la tiene guardada, el bot no navega. Explica que el portal exige registro, da el enlace de «Crear cuenta» y ofrece registrar la cuenta ahora
+- [ ] **Comando `/mis_portales`:** lista los portales del usuario con el estado de su cuenta (✅ verificada, ⚠️ falta, ❌ rechazada) y permite agregar, actualizar o borrar cada cuenta
+- [ ] **Captura de la cuenta:**
+  - Desde la ventana de 🎓 Enséñame, como hoy. Ahí se exige guardar tanto el usuario como la contraseña, no solo la contraseña
+  - O por chat: el bot pide el usuario y luego la contraseña, y **borra de inmediato el mensaje con la contraseña** después de leerlo
+- [ ] **Guardado seguro (HU-23):** usuario y contraseña se guardan cifrados por usuario y dominio. Nunca se escriben en recetas, logs ni mensajes, ni se mandan al modelo de IA
+- [ ] **Verificación al guardar:** el bot hace un inicio de sesión de prueba (el CAPTCHA se pide al usuario, HU-26). Si entra, la cuenta queda «verificada»; si el portal la rechaza, queda «rechazada» y se pide corregirla
+- [ ] **Alta de la cuenta:** el bot nunca crea cuentas, acepta términos ni resuelve CAPTCHAs por el usuario. Le da el enlace de alta y los datos que suele pedir el portal, tomados de su CSF, para que los copie
+- [ ] **Reuso por portal:** una cuenta guardada para un dominio se usa en todas sus sucursales. Si el portal la rechaza en una sucursal concreta, se permite una cuenta específica para esa sucursal (p. ej. por permiso CRE)
+- [ ] **Contraseña cambiada o vencida:** si al facturar el portal rechaza el acceso, la cuenta se marca «rechazada», el bot avisa y ofrece actualizarla sin perder el ticket pendiente
+- [ ] **Privacidad (HU-22):** `/borrar_cuenta` y los derechos ARCO incluyen las cuentas de portales
+- [ ] **Métrica (HU-34):** porcentaje de tickets detenidos por falta de cuenta, por portal
+- Dependencias: HU-22, HU-23, HU-26 y el motor de recetas (aprender, repetir y reparar)
+- Prioridad: Alta | Story points: M | Fase: MVP comercial
+
+---
+
+### HU-52 — Conexión real con Google Drive y Google Sheets (autorización OAuth del usuario)
+
+**Como** usuario  
+**Quiero** que cada factura que obtiene el bot se guarde de verdad en mi carpeta de Google Drive y quede registrada en mi hoja de Google Sheets  
+**Para** tener el respaldo y el control que prometen HU-11, HU-12 y HU-35, sin copiar nada a mano
+
+**Contexto (encontrado al facturar en G500, 2026-12-16):** la factura 10 se obtuvo bien (XML y PDF), pero no llegó a Drive ni a Sheets. En el registro aparecía «Google Drive no autenticado», y al revisar el código se encontró esto:
+- `api/infrastructure/googledrive/drive.go` y `api/infrastructure/googlesheets/sheets.go` son **stubs**: no llaman a Google, solo escriben en el registro y regresan enlaces inventados. `go.mod` no incluye `google.golang.org/api` ni `golang.org/x/oauth2`.
+- Nadie llama a `Autenticar()`, así que `autenticado` siempre es `false`.
+- Las URLs que el usuario dio en el onboarding (`usuario_emisor.drive_carpeta_id` y `sheets_id`) **nunca se usan**. Los servicios se crean con `GOOGLE_DRIVE_CARPETA_ID` y `GOOGLE_SHEETS_ID` del `.env`, que están vacíos.
+- En `finalizarFactura` (`facturacion_service.go`) se pasa `factura.RFCReceptor` como `carpetaID` de `SubirArchivo`: un RFC no es un ID de carpeta.
+- En la BD los dos campos guardan la **URL completa**, no el ID, aunque el onboarding hoy llama a `ExtraerIDGoogle`; probablemente se guardaron antes de esa función. Además, `sheets_id` contiene la URL de una **carpeta de Drive**, no de una hoja de cálculo.
+- `GOOGLE_APPLICATION_CREDENTIALS` apunta a `/app/secrets/google-credentials.json`, que no existe en la Mac del usuario.
+- Mientras tanto, `terminarConArchivos` ya manda el XML y el PDF por Telegram antes de intentar Drive/Sheets, y si estos fallan marca la factura COMPLETADA con una nota. Ese comportamiento se conserva.
+
+**Decisión de autenticación:** OAuth 2.0 de **aplicación de escritorio** con la cuenta de Google del usuario, no cuenta de servicio. Las cuentas de servicio no tienen cuota de almacenamiento en el «Mi unidad» de una cuenta de Gmail personal, así que no pueden subir archivos a la carpeta del usuario. Alcances mínimos: `drive.file` (solo los archivos que crea la app) para Drive y `spreadsheets` para Sheets. Si `drive.file` no permite escribir en la carpeta que el usuario eligió, documentarlo y usar `drive` explicando por qué.
+
+### Criterios de aceptación
+- [ ] **Credencial de la app:** el bot lee el cliente OAuth de escritorio de un archivo local (ruta en `GOOGLE_OAUTH_CLIENT`, por omisión `./secrets/google-oauth-client.json`). El archivo está en `.gitignore` y nunca se sube. `.env.example` y la documentación del Vault explican cómo crearlo en Google Cloud Console: habilitar Drive API y Sheets API, configurar la pantalla de consentimiento en modo prueba con el correo del usuario y crear el cliente de escritorio. Ese paso lo hace el usuario; ni el bot ni un agente crean proyectos, aceptan términos ni inician sesión por él
+- [ ] **Autorización una sola vez, por chat:** un comando `/conectar_google` (o un paso del onboarding) da al usuario el enlace de autorización de Google. Se sigue el flujo de escritorio con redirección a `http://127.0.0.1:<puerto>` (loopback) y el bot recibe el código. Si el bot no corre en la máquina del usuario, se usa un flujo alternativo documentado en el que el usuario pega el código o la URL de retorno
+- [ ] **Token por usuario, cifrado (HU-23):** el refresh token se guarda cifrado por tenant en SQLite, en una tabla nueva o en columnas de `usuario_emisor`, nunca en archivos sueltos ni en el registro. El access token se renueva solo. Si Google revoca el token (`invalid_grant`), el bot avisa y vuelve a ofrecer `/conectar_google`
+- [ ] **Multiusuario (HU-21):** cada tenant usa su propio token, su carpeta y su hoja. Los servicios de Drive/Sheets dejan de ser globales de `main.go` y se crean por tenant en `getOrCreateTenantServices` (o reciben el tenant en cada llamada)
+- [ ] **IDs correctos:** se usan `usuario_emisor.drive_carpeta_id` y `sheets_id`, con el ID extraído de la URL (`ExtraerIDGoogle`). Una migración convierte a ID las URLs ya guardadas. Al conectar se valida que la carpeta sea una carpeta y la hoja una hoja de cálculo (Drive API `files.get`, `mimeType`). Si no lo son (como hoy, que `sheets_id` es una carpeta), el bot pide el enlace correcto. Si el usuario no tiene hoja, ofrece crearla en su carpeta con los encabezados de HU-35
+- [ ] **Subida real a Drive (HU-11 + HU-35):** XML, PDF y foto del ticket (HU-36) se suben dentro de la carpeta del usuario con la estructura `Año/MM_Mes/RFC/`. Las subcarpetas se crean si no existen; sus IDs se buscan por nombre y padre, y no se duplican. Nombres `Comercio_Fecha_RFC.xml|pdf`. Si ya existe un archivo con ese nombre en la carpeta, no se duplica: se agrega un sufijo o se reemplaza, según se decida y documente. Se guardan los `webViewLink` reales en `facturas.link_drive_xml`, `link_drive_pdf` y `link_drive_foto`. Se corrige el bug de pasar `RFCReceptor` como `carpetaID`
+- [ ] **Renglón real en Sheets (HU-12 + HU-35):** se agrega una fila por factura (`spreadsheets.values.append`) con las columnas de HU-35, incluidos los enlaces de Drive. Si la hoja está vacía, se escriben primero los encabezados. Reintentar no duplica la fila: se busca por UUID o por ID de factura antes de agregar
+- [ ] **Errores sin perder la factura:** se mantiene que los archivos lleguen primero por Telegram. Si Drive o Sheets fallan (sin conexión, cuota, permisos), la factura queda COMPLETADA con nota y se reintenta la subida más tarde (p. ej. al conectar Google o con un comando `/resubir`). El usuario recibe un mensaje claro, sin detalles técnicos ni tokens
+- [ ] **Facturas anteriores:** al conectar Google por primera vez, el bot ofrece subir las facturas COMPLETADAS que no tienen enlaces de Drive (p. ej. la 4 y la 10 de G500)
+- [ ] **Privacidad (HU-22):** `/borrar_cuenta` revoca el token en Google (`oauth2.googleapis.com/revoke`) y lo borra de la BD. Nunca se registran tokens, códigos de autorización ni el contenido de los archivos. Ningún dato del usuario se manda a otro servicio que no sea Google Drive/Sheets
+- [ ] **Puertos y pruebas:** se conservan las interfaces `ports.DriveService` y `ports.SheetsService` (ampliándolas si hace falta, p. ej. para crear carpetas por ruta y validar IDs). Las pruebas de los servicios usan los mocks existentes. El adaptador real se prueba contra un servidor HTTP falso (`httptest` + `option.WithEndpoint`), sin llamar a Google en `go test ./...`. Una prueba manual documentada sube una factura de prueba a la carpeta real del usuario
+- Dependencias: HU-11, HU-12, HU-21, HU-22, HU-23, HU-35, HU-36
+- Prioridad: Alta | Story points: M | Fase: MVP comercial
+
+---
+
 ## Resumen de esfuerzo estimado — MVP Comercial
 
 ### HUs originales (HU-01 a HU-15): 57 story points
@@ -644,6 +706,18 @@
 | HU-33 | Cola de casos manuales y consola del operador | Alta | M | MVP comercial |
 | HU-34 | Canarios diarios y métricas de éxito | Alta | M | MVP comercial |
 
+### MVP Comercial — Bloque 4: Portales que exigen cuenta
+
+| HU | Título | Prioridad | Story Points | Fase |
+|----|--------|-----------|--------------|------|
+| HU-51 | Registro de cuentas en portales de facturación | Alta | M | MVP comercial |
+
+### MVP Comercial — Bloque 5: Integraciones reales
+
+| HU | Título | Prioridad | Story Points | Fase |
+|----|--------|-----------|--------------|------|
+| HU-52 | Conexión real con Google Drive y Sheets (OAuth del usuario) | Alta | M | MVP comercial |
+
 **Total MVP Comercial:** 75 (originales + configuración) + ~35–45 (nuevas) = **110–120 story points**
 
 ---
@@ -657,6 +731,8 @@
 5. Implementar HU-25, HU-29, HU-30, HU-31 (calidad fiscal)
 6. Implementar HU-35, HU-36 (estructura Drive/Sheets y evidencia)
 7. Implementar HU-26, HU-27, HU-28, HU-32, HU-33, HU-34 (tasa de éxito)
-8. Probar flujo end-to-end con ticket real por Telegram
-9. Rotar token de Telegram expuesto en historial de git
-10. Commit y push a GitHub en rama `feat/mvp-comercial`
+8. Implementar HU-51 (cuentas en portales que exigen registro, p. ej. G500 / FacturaGAS)
+9. Implementar HU-52 (Drive y Sheets reales: hoy son stubs y ninguna factura se ha guardado en Google)
+10. Probar flujo end-to-end con ticket real por Telegram
+11. Rotar token de Telegram expuesto en historial de git
+12. Commit y push a GitHub en rama `feat/mvp-comercial`

@@ -31,7 +31,16 @@ const (
 
 type portalPrueba struct {
 	v2 bool
-	mu sync.Mutex
+	// captcha: "" siempre visible y obligatorio; "oculto" nunca se muestra ni se pide;
+	// "tras_fallo" se oculta hasta que se intenta entrar sin él (como BotDetect en G500).
+	captcha string
+	// conMenu: tras entrar se llega a un inicio con «Nueva factura» escondido en un menú
+	conMenu bool
+	// copiaVisible: además hay una copia oculta del enlace que lleva a otro lado
+	copiaVisible bool
+	// lento: el botón «Generar factura» existe oculto y aparece 2 s después (como «Continuar» en G500)
+	lento bool
+	mu    sync.Mutex
 	// últimos datos recibidos al generar la factura
 	recibido map[string]string
 }
@@ -63,21 +72,33 @@ func (p *portalPrueba) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(imagenCaptcha())
 	case r.URL.Path == "/" && r.Method == http.MethodGet:
-		fmt.Fprintf(w, `<html><body><h1>FacturaPrueba</h1><form method="post" action="/login">
-			<label for="%s">Usuario</label><input id="%s" name="%s" type="text">
-			<label for="clave">Contraseña</label><input id="clave" name="clave" type="password">
-			<img id="imgCaptcha" src="/captcha.png" alt="captcha">
-			<label for="codigo">Código de seguridad</label><input id="codigo" name="codigo" type="text">
-			<button id="%s" type="submit">Ingresar</button></form></body></html>`,
-			p.nombre("usuario", "login_user"), p.nombre("usuario", "login_user"), p.nombre("usuario", "login_user"), p.nombre("entrar", "btnLogin"))
+		p.formLogin(w, p.captcha == "", "")
 	case r.URL.Path == "/login":
 		r.ParseForm()
-		if r.Form.Get(p.nombre("usuario", "login_user")) != usuarioPrueba || r.Form.Get("clave") != contrasenaPrueba || r.Form.Get("codigo") != captchaPrueba {
+		if p.captcha == "tras_fallo" && r.Form.Get("codigo") == "" {
+			p.formLogin(w, true, "Escribe el código de seguridad")
+			return
+		}
+		codigoOK := r.Form.Get("codigo") == captchaPrueba || (p.captcha == "oculto" && r.Form.Get("codigo") == "")
+		if r.Form.Get(p.nombre("usuario", "login_user")) != usuarioPrueba || r.Form.Get("clave") != contrasenaPrueba || !codigoOK {
 			fmt.Fprint(w, `<html><body><p class="error">Usuario, contraseña o código incorrectos</p><a href="/">Volver</a></body></html>`)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "sesion", Value: "ok", Path: "/"})
+		if p.conMenu {
+			http.Redirect(w, r, "/inicio", http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, "/facturar", http.StatusSeeOther)
+	case r.URL.Path == "/inicio":
+		if p.copiaVisible {
+			// como G500: el menú de celular (oculto) va antes y su enlace no sirve en escritorio
+			fmt.Fprint(w, `<html><body><nav style="display:none"><a href="inicio">Nueva factura</a></nav>
+				<h2>Bienvenido</h2><a href="facturar">Nueva factura</a></body></html>`)
+			return
+		}
+		fmt.Fprint(w, `<html><body><h2>Bienvenido</h2><ul class="menu"><li>Facturación
+			<ul style="display:none"><li><a href="facturar">Nueva factura</a></li></ul></li></ul></body></html>`)
 	case r.URL.Path == "/facturar":
 		if sesion == nil {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -91,8 +112,10 @@ func (p *portalPrueba) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<label for="uso">Uso de CFDI</label><select id="uso" name="uso"><option value="">Elige</option>
 				<option value="G01">G01 - Adquisición de mercancías</option><option value="G03">G03 - Gastos en general</option>
 				<option value="S01">S01 - Sin efectos fiscales</option></select>
-			<button type="submit">%[3]s</button></form></body></html>`,
-			p.nombre("folio", "txtFolioTicket"), p.nombre("webid", "txtWebId"), p.nombre("Generar factura", "Generar factura"))
+			<button id="generar" type="submit"%[4]s>%[3]s</button></form>%[5]s</body></html>`,
+			p.nombre("folio", "txtFolioTicket"), p.nombre("webid", "txtWebId"), p.nombre("Generar factura", "Generar factura"),
+			map[bool]string{true: ` style="display:none"`}[p.lento],
+			map[bool]string{true: `<button type="button">Otro botón</button><script>setTimeout(() => document.getElementById('generar').style.display = '', 2000)</script>`}[p.lento])
 	case r.URL.Path == "/generar":
 		if sesion == nil {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -122,6 +145,20 @@ func (p *portalPrueba) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (p *portalPrueba) formLogin(w http.ResponseWriter, captchaVisible bool, aviso string) {
+	estilo := ""
+	if !captchaVisible {
+		estilo = ` style="display:none"`
+	}
+	fmt.Fprintf(w, `<html><body><h1>FacturaPrueba</h1><p class="error">%[5]s</p><form method="post" action="/login">
+		<label for="%[1]s">Usuario</label><input id="%[1]s" name="%[1]s" type="text">
+		<label for="clave">Contraseña</label><input id="clave" name="clave" type="password">
+		<div%[3]s><img id="imgCaptcha" src="/captcha.png" alt="captcha">
+		<label for="codigo">Código de seguridad</label><input id="codigo" name="codigo" type="text"></div>
+		<button id="%[2]s" type="submit">Ingresar</button></form></body></html>`,
+		p.nombre("usuario", "login_user"), p.nombre("entrar", "btnLogin"), estilo, "", aviso)
 }
 
 func varsPortalPrueba(url string) map[string]string {
@@ -252,5 +289,104 @@ func TestEjecutarReceta_PortalRediseñadoSeRepara(t *testing.T) {
 	}
 	if string(res.PDF) != pdfPrueba {
 		t.Fatal("no se descargó el PDF")
+	}
+}
+
+// G500 a veces no muestra el CAPTCHA: la receta debe seguir sin pedirlo.
+func TestEjecutarReceta_CaptchaOcultoSeSalta(t *testing.T) {
+	s := servicioPrueba(t)
+	portal := &portalPrueba{captcha: "oculto"}
+	srv := httptest.NewServer(portal)
+	defer srv.Close()
+
+	pedidos := 0
+	res, err := s.EjecutarReceta(recetaPortalPrueba("127.0.0.1"), varsPortalPrueba(srv.URL+"/"),
+		ports.ManejadorEjecucion{PedirCaptcha: captchaQueResponde(t, &pedidos)})
+	if err != nil {
+		t.Fatalf("la receta falló: %v (página: %s)", err, res.Mensaje)
+	}
+	if pedidos != 0 {
+		t.Errorf("no debía pedirse CAPTCHA, se pidió %d veces", pedidos)
+	}
+	if string(res.XML) != xmlPrueba {
+		t.Errorf("XML inesperado: %q", res.XML)
+	}
+}
+
+// Y otras veces lo muestra solo después de intentar entrar: se pide y se repite el inicio de sesión.
+func TestEjecutarReceta_CaptchaTrasFalloSeRepite(t *testing.T) {
+	s := servicioPrueba(t)
+	portal := &portalPrueba{captcha: "tras_fallo"}
+	srv := httptest.NewServer(portal)
+	defer srv.Close()
+
+	pedidos := 0
+	res, err := s.EjecutarReceta(recetaPortalPrueba("127.0.0.1"), varsPortalPrueba(srv.URL+"/"),
+		ports.ManejadorEjecucion{PedirCaptcha: captchaQueResponde(t, &pedidos)})
+	if err != nil {
+		t.Fatalf("la receta falló: %v (página: %s)", err, res.Mensaje)
+	}
+	if pedidos != 1 {
+		t.Errorf("el CAPTCHA debía pedirse una vez, se pidió %d", pedidos)
+	}
+	if string(res.PDF) != pdfPrueba {
+		t.Errorf("PDF inesperado: %q", res.PDF)
+	}
+}
+
+// El enlace del siguiente paso está dentro de un menú oculto: se abre su dirección directamente.
+func TestEjecutarReceta_EnlaceOcultoSeAbreDirecto(t *testing.T) {
+	probarEnlaceDeInicio(t, &portalPrueba{conMenu: true})
+}
+
+// Hay dos «Nueva factura»: uno oculto (menú de celular) y otro visible; debe usarse el visible.
+func TestEjecutarReceta_UsaLaCopiaVisible(t *testing.T) {
+	probarEnlaceDeInicio(t, &portalPrueba{conMenu: true, copiaVisible: true})
+}
+
+func probarEnlaceDeInicio(t *testing.T, portal *portalPrueba) {
+	s := servicioPrueba(t)
+	srv := httptest.NewServer(portal)
+	defer srv.Close()
+
+	receta := recetaPortalPrueba("127.0.0.1")
+	pasos := append([]domain.PasoReceta{}, receta.Pasos[:5]...)
+	pasos = append(pasos, domain.PasoReceta{Accion: domain.PasoClic, Selector: `a:has-text("Nueva factura")`, Descripcion: "botón Nueva factura"})
+	receta.Pasos = append(pasos, receta.Pasos[5:]...)
+
+	pedidos := 0
+	res, err := s.EjecutarReceta(receta, varsPortalPrueba(srv.URL+"/"), ports.ManejadorEjecucion{PedirCaptcha: captchaQueResponde(t, &pedidos)})
+	if err != nil {
+		t.Fatalf("la receta falló: %v (página: %s)", err, res.Mensaje)
+	}
+	if string(res.XML) != xmlPrueba {
+		t.Errorf("XML inesperado: %q", res.XML)
+	}
+}
+
+// Un botón que tarda en aparecer se espera; no se «repara» con otro elemento.
+func TestEjecutarReceta_ElementoLentoSeEsperaSinReparar(t *testing.T) {
+	s := servicioPrueba(t)
+	portal := &portalPrueba{lento: true}
+	srv := httptest.NewServer(portal)
+	defer srv.Close()
+
+	var reparados []string
+	pedidos := 0
+	res, err := s.EjecutarReceta(recetaPortalPrueba("127.0.0.1"), varsPortalPrueba(srv.URL+"/"), ports.ManejadorEjecucion{
+		PedirCaptcha: captchaQueResponde(t, &pedidos),
+		Reparar: func(p domain.PasoReceta, _ []ports.ElementoPagina) (string, error) {
+			reparados = append(reparados, p.Descripcion)
+			return "button:has-text(\"Otro botón\")", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("la receta falló: %v (página: %s)", err, res.Mensaje)
+	}
+	if len(reparados) > 0 {
+		t.Errorf("no debía reparar nada, reparó: %v", reparados)
+	}
+	if string(res.XML) != xmlPrueba {
+		t.Errorf("XML inesperado: %q", res.XML)
 	}
 }

@@ -107,6 +107,28 @@ func crearTablas(db *sql.DB) error {
 			fallas INTEGER DEFAULT 0,
 			actualizada TEXT DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS sitio_facturacion (
+			dominio TEXT PRIMARY KEY,
+			nombre TEXT DEFAULT '',
+			url_inicio TEXT DEFAULT '',
+			url_alta TEXT DEFAULT '',
+			plataforma TEXT DEFAULT '',
+			requiere_cuenta TEXT DEFAULT 'por_confirmar',
+			bloqueos_sin_cuenta INTEGER DEFAULT 0,
+			actualizada TEXT DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS cuenta_portal (
+			tenant_id INTEGER NOT NULL,
+			rfc TEXT NOT NULL,
+			dominio TEXT NOT NULL,
+			sucursal TEXT NOT NULL DEFAULT '',
+			usuario TEXT DEFAULT '',
+			contrasena_cifrada TEXT DEFAULT '',
+			estado TEXT DEFAULT 'por_verificar',
+			actualizada TEXT DEFAULT '',
+			PRIMARY KEY (tenant_id, rfc, dominio, sucursal)
+		)`,
+		// credencial_portal (antes de HU-51): sus cuentas pasan a cuenta_portal con el RFC del usuario
 		`CREATE TABLE IF NOT EXISTS credencial_portal (
 			tenant_id INTEGER NOT NULL,
 			dominio TEXT NOT NULL,
@@ -206,6 +228,15 @@ func crearTablas(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_canario_diario_tenant ON canario_diario(tenant_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_canario_diario_fecha ON canario_diario(fecha, tenant_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_canario_diario_comercio ON canario_diario(comercio, tenant_id)`,
+		// HU-51: las cuentas guardadas antes pasan a cuenta_portal con el RFC del usuario
+		`INSERT OR IGNORE INTO cuenta_portal (tenant_id, rfc, dominio, sucursal, usuario, contrasena_cifrada, estado, actualizada)
+			SELECT c.tenant_id, u.rfc, c.dominio, '', c.usuario, c.contrasena_cifrada, 'por_verificar', ''
+			FROM credencial_portal c JOIN usuario_emisor u ON u.tenant_id = c.tenant_id
+			WHERE c.contrasena_cifrada <> '' AND IFNULL(u.rfc, '') <> ''`,
+		// portales conocidos que exigen cuenta
+		`INSERT OR IGNORE INTO sitio_facturacion (dominio, nombre, url_inicio, url_alta, plataforma, requiere_cuenta)
+			VALUES ('g500facturagas.azurewebsites.net', 'FacturaGAS G500', 'https://g500facturagas.azurewebsites.net/',
+				'https://g500facturagas.azurewebsites.net/', 'FacturaGAS / ControlGAS', 'si')`,
 	}
 
 	for _, tabla := range tablas {
@@ -1117,22 +1148,4 @@ func (r *Repository) ListarRecetas() ([]*domain.RecetaPortal, error) {
 		lista = append(lista, rec)
 	}
 	return lista, rows.Err()
-}
-
-func (r *Repository) GuardarCredencialPortal(tenantID int64, dominio, usuario, contrasenaCifrada string) error {
-	_, err := r.db.Exec(
-		`INSERT INTO credencial_portal (tenant_id, dominio, usuario, contrasena_cifrada) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(tenant_id, dominio) DO UPDATE SET usuario = excluded.usuario, contrasena_cifrada = excluded.contrasena_cifrada`,
-		tenantID, dominio, usuario, contrasenaCifrada)
-	return err
-}
-
-func (r *Repository) ObtenerCredencialPortal(tenantID int64, dominio string) (string, string, error) {
-	var usuario, cifrada string
-	err := r.db.QueryRow(`SELECT usuario, contrasena_cifrada FROM credencial_portal WHERE tenant_id = ? AND dominio = ?`,
-		tenantID, dominio).Scan(&usuario, &cifrada)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	}
-	return usuario, cifrada, err
 }

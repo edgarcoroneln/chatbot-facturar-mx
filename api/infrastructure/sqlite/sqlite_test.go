@@ -146,7 +146,7 @@ func TestMigrarColumnas_BaseAnterior(t *testing.T) {
 	}
 }
 
-func TestRecetas_GuardarActualizarYCredenciales(t *testing.T) {
+func TestRecetas_GuardarYActualizar(t *testing.T) {
 	repo := nuevoRepoTemporal(t)
 	if r, err := repo.ObtenerRecetaPorDominio("portal.mx"); err != nil || r != nil {
 		t.Fatalf("sin receta debe dar nil, nil: %v %v", r, err)
@@ -166,17 +166,5 @@ func TestRecetas_GuardarActualizarYCredenciales(t *testing.T) {
 	}
 	if lista, _ := repo.ListarRecetas(); len(lista) != 1 {
 		t.Fatalf("guardar dos veces no debe duplicar: %d", len(lista))
-	}
-
-	if err := repo.GuardarCredencialPortal(1, "portal.mx", "yo@correo.mx", "cifrado1"); err != nil {
-		t.Fatal(err)
-	}
-	repo.GuardarCredencialPortal(1, "portal.mx", "yo@correo.mx", "cifrado2")
-	u, c, err := repo.ObtenerCredencialPortal(1, "portal.mx")
-	if err != nil || u != "yo@correo.mx" || c != "cifrado2" {
-		t.Fatalf("credencial: %q %q %v", u, c, err)
-	}
-	if u, _, _ := repo.ObtenerCredencialPortal(2, "portal.mx"); u != "" {
-		t.Fatal("las credenciales son por usuario")
 	}
 }

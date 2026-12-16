@@ -155,7 +155,7 @@ func (f *ServiceFactory) getOrCreateTenantServices(tenantID int64) *tenantServic
 	ts.facturacion.SetRegistroTextoTicket(getEnvBool("LOG_TEXTO_TICKET", false))
 	ts.facturacion.SetDirectorioEstaciones(portales.NewDirectorioG500()) // portal por permiso CRE
 	// Motor de recetas: el agente usa un modelo local de Ollama (LLM_AGENTE_MODEL, por defecto qwen3:8b)
-	ts.facturacion.SetRecetas(f.repo, f.pwSvc, f.pwSvc,
+	ts.facturacion.SetRecetas(f.repo, f.repo, f.pwSvc, f.pwSvc,
 		llm.NewAgente(getEnv("OLLAMA_URL", "http://localhost:11434"), getEnv("LLM_AGENTE_MODEL", "qwen3:8b")))
 	if f.ocrSvc != nil {
 		ts.facturacion.SetLectorTicket(f.ocrSvc, pdftexto.New())

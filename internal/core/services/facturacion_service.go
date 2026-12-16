@@ -47,6 +47,7 @@ type FacturacionService struct {
 	directorio              ports.DirectorioEstaciones // portal de cada gasolinera por permiso CRE
 	// motor de recetas: facturar en portales con pasos aprendidos (ver facturacion_recetas.go)
 	recetaRepo       ports.RecetaRepository
+	cuentasRepo      ports.CuentaPortalRepository // HU-51: portales que exigen cuenta y cuentas por RFC
 	ejecutor         ports.EjecutorRecetas
 	grabador         ports.GrabadorRecetas
 	agente           ports.AgenteNavegador
