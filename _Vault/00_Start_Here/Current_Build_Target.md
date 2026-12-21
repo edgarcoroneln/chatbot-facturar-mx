@@ -41,8 +41,8 @@ Implementar HU-51 (cuentas en portales que exigen registro) y HU-52 (Drive y She
 - Modo polling para desarrollo local; webhook listo para producción en VPS
 - Go instalado en este entorno: go1.27.5 darwin/arm64. `go build ./...` y `go test ./... -count=1` pasan (exit 0)
 - Repositorio GitHub: https://github.com/edgarcoroneln/chatbot-facturar-mx.git
-- Rama actual: feat/recetas-ticket (commit e37e357, push pendiente)
-- Próximo: PR feat/recetas-ticket → main, rotar token de Telegram (pendiente de usuario), implementar HU-24, HU-27/28, pruebas UAT ciclo 7
+- Rama actual: main (commit 8a4d682, PR #2 mergeado y push a origin/main hecho; feat/recetas-ticket eliminada)
+- Próximo: rotar token de Telegram (pendiente de usuario), definir ENCRYPTION_KEY (32 bytes) en .env, ejecutar UAT ciclo 7, implementar HU-24 y HU-27/28
 
 ## Pendientes críticos (seguridad)
 - Rotar token de Telegram en @BotFather (estuvo en historial de git) — pendiente de usuario
