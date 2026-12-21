@@ -210,7 +210,7 @@ func (b *Bot) IniciarPolling() error {
 
 		// Para cualquier otra cosa, requerir autorización y tenant
 		if !b.estaAutorizado(chatID) {
-			b.EnviarMensaje(chatID, "⚠️ No estás autorizado para usar este bot. Envía /start para registrarte.")
+			b.enviarBienvenida(chatID)
 			continue
 		}
 
@@ -422,12 +422,21 @@ func (b *Bot) manejarCallback(query *tgbotapi.CallbackQuery) {
 	// Obtener servicios del tenant asociado a este chat_id
 	facturacionSvc, onboardingSvc, tenantID, err := b.getServiciosParaChat(chatID)
 	if err != nil {
-		// Si no hay servicios, permitir solo menú principal y config
+		// Si no hay servicios, permitir solo menú principal, config y iniciar cuenta (bienvenida)
 		if data == "menu_principal" {
 			b.enviarMenuPrincipal(chatID)
 		} else if data == "btn_config" {
 			// No se puede iniciar config sin onboardingSvc, mostrar error
 			b.EnviarMensaje(chatID, "⚠️ Primero configura tu cuenta con /start.")
+		} else if data == "btn_iniciar" {
+			// Botón de bienvenida: arranca el flujo de /start (registro + onboarding)
+			b.registrarChatIDAutorizado(chatID)
+			_, onboardingSvc, _, err2 := b.getServiciosParaChat(chatID)
+			if err2 != nil {
+				b.enviarMenuPrincipal(chatID)
+				return
+			}
+			b.cmdStart(chatID, onboardingSvc)
 		}
 		return
 	}
@@ -581,7 +590,29 @@ Selecciona una opción:
 	b.EnviarMensajeConBotones(chatID, texto, botones)
 }
 
-// btnConfigurarDrive solicita configurar Google Drive (multiusuario)
+// enviarBienvenida da la bienvenida a un usuario nuevo y le invita a iniciar su cuenta
+// con /start (o con el botón "Iniciar cuenta") en lugar de exigir el comando a mano.
+func (b *Bot) enviarBienvenida(chatID int64) {
+	texto := `
+👋 ¡Hola! Soy tu *Asistente de Facturación CFDI*.
+
+Puedo ayudarte a:
+• Leer tickets y facturarlos automáticamente
+• Descargar XML y PDF de portales de comercios
+• Guardar todo en Google Drive y registrarlo en Google Sheets
+• Gestionar múltiples RFC
+
+Para comenzar, escribe */start* o presiona el botón de abajo:
+`
+
+	botones := [][]tgbotapi.InlineKeyboardButton{
+		{
+			tgbotapi.NewInlineKeyboardButtonData("🚀 Iniciar cuenta", "btn_iniciar"),
+		},
+	}
+
+	b.EnviarMensajeConBotones(chatID, texto, botones)
+}
 func (b *Bot) btnConfigurarDrive(chatID int64, onboardingSvc *services.OnboardingService, tenantID int64) {
 	if onboardingSvc == nil {
 		b.EnviarMensaje(chatID, "⚠️ Servicio no disponible")
